@@ -25,6 +25,20 @@ body{font-family:"Helvetica Neue",Arial,"PingFang TC","Microsoft JhengHei",sans-
   border-radius:50%;animation:spin .8s linear infinite;margin:0 auto 20px}
 @keyframes spin{to{transform:rotate(360deg)}}
 .error{color:#e53935}
+/* future-order-warning-20261203：LINE 線上點餐（index／LIFF）付款完成，取餐日不是今天 → 大提醒 */
+.fw-banner{margin:16px 0 14px;border-radius:14px;overflow:hidden;border:2.5px solid #dc2626;background:#fffbeb;text-align:left}
+.fw-stripe{height:8px;background:repeating-linear-gradient(-45deg,#facc15 0 10px,#1f2937 10px 20px)}
+.fw-head{font-size:19px;font-weight:900;color:#dc2626;line-height:1.35;text-align:center}
+.fw-row{display:flex;gap:12px;align-items:center;margin-top:10px}
+.fw-cal{width:84px;flex-shrink:0;border-radius:12px;overflow:hidden;background:#fff;border:2.5px solid #dc2626;text-align:center;box-shadow:0 4px 12px rgba(220,38,38,.18)}
+.fw-cal-m{background:#dc2626;color:#fff;font-weight:900;font-size:13px;padding:3px 0}
+.fw-cal-d{font-size:40px;font-weight:900;color:#111827;line-height:1.05;padding-top:3px}
+.fw-cal-w{font-size:13px;font-weight:900;color:#dc2626;padding-bottom:5px}
+.fw-label{font-size:12px;color:#6b7280}
+.fw-date{font-size:19px;font-weight:900;color:#111827;line-height:1.35}
+.fw-note{font-size:12.5px;font-weight:900;color:#b91c1c;margin-top:3px;line-height:1.5}
+.fw-nowrap{white-space:nowrap}
+@media (max-width:350px){.fw-cal{width:68px}.fw-cal-d{font-size:32px}.fw-date{font-size:16px}.fw-row{gap:8px}}
 </style>
 </head>
 <body>
@@ -42,6 +56,21 @@ body{font-family:"Helvetica Neue",Arial,"PingFang TC","Microsoft JhengHei",sans-
     <div class="icon">✅</div>
     <p class="title">付款成功，訂單已送出。</p>
     <p class="msg">本筆 LINE Pay 已付清，請勿重複付款</p>
+    <!-- future-order-warning-20261203：只有 LINE 線上點餐（returnPage=index）且取餐日不是今天才顯示 -->
+    <div id="fwBanner" class="fw-banner" style="display:none">
+      <div class="fw-stripe"></div>
+      <div style="padding:12px 14px 14px;">
+        <p class="fw-head">⚠️ 這是未來的訂單<br>不是今天的訂單</p>
+        <div class="fw-row">
+          <div class="fw-cal"><div class="fw-cal-m" id="fwCalMonth"></div><div class="fw-cal-d" id="fwCalDay"></div><div class="fw-cal-w" id="fwCalWeek"></div></div>
+          <div>
+            <p class="fw-label">取餐時間</p>
+            <p class="fw-date"><span id="fwDateLine" class="fw-nowrap"></span><br><span id="fwTimeLine"></span></p>
+            <p class="fw-note"><span id="fwTodayLine" class="fw-nowrap"></span><br>今天到店拿不到這筆餐點</p>
+          </div>
+        </div>
+      </div>
+    </div>
     <p class="msg" id="pickupTimeInfo" style="display:none;color:#333;font-weight:500;margin-bottom:4px;"></p>
     <p class="msg" id="orderTimeInfo" style="display:none;color:#333;font-weight:500;margin-bottom:8px;"></p>
     <p id="phoneReminder" style="display:none;font-size:18px;font-weight:900;color:#f97316;margin-bottom:20px;">取餐請告知手機末四碼<span id="phoneLast4" style="display:none;font-size:28px;line-height:1;letter-spacing:0.06em;margin-left:6px;"></span></p>
@@ -225,6 +254,19 @@ function showCrossDeviceCancelled() {
   help.textContent = leavePageHint();
   help.style.display = 'block';
 }
+// security-review-20261103: 網址裡的 deviceId 任何人都能改，返回按鈕只接受店內內網或本機位址。
+function isInternalDashboardUrl(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    return url.hostname === 'localhost' || url.hostname === '127.0.0.1' ||
+      /^10(\.\d{1,3}){3}$/.test(url.hostname) ||
+      /^192\.168(\.\d{1,3}){2}$/.test(url.hostname) ||
+      /^172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}$/.test(url.hostname);
+  } catch (e) {
+    return false;
+  }
+}
 function getBackUrl() {
   const urlParams = new URLSearchParams(window.location.search);
   const returnPage = urlParams.get('returnPage');
@@ -237,7 +279,7 @@ function getBackUrl() {
   }
 
   // 電話端防呆：即使 returnPage 被舊版誤填成 pos/admin，只要 deviceId 已是 dashboard URL 仍優先返回電話主頁
-  if (decodedDevice && /^https?:\/\//i.test(decodedDevice) && /:1880\/dashboard\//i.test(decodedDevice)) {
+  if (decodedDevice && isInternalDashboardUrl(decodedDevice) && /:1880\/dashboard\//i.test(decodedDevice)) {
     return decodedDevice;
   }
 
@@ -264,8 +306,8 @@ function getBackUrl() {
 
   if (returnPage === 'phone') {
     if (decodedDevice) {
-      if (/^https?:\/\//i.test(decodedDevice)) return decodedDevice;
-      if (/^\/[^/]/.test(decodedDevice)) return decodedDevice;
+      if (isInternalDashboardUrl(decodedDevice)) return decodedDevice;
+      if (/^\/[^/\\]/.test(decodedDevice)) return decodedDevice;
     }
   }
 
@@ -314,6 +356,30 @@ function paymentOutcome(result) {
       ['confirm_failed','request_failed','failed','error'].includes(payment.paymentStatus)) return 'failed';
   if (payment.status === 'cancelled' || (payment.status === 'archived' && payment.wasCancelled && payment.paymentStatus === 'unpaid')) return 'cancelled';
   return '';
+}
+// future-order-warning-20261203：LINE 線上點餐（index／LIFF）的預約單（取餐日在今天之後）→ 付款完成頁顯示大提醒
+function showFutureOrderBanner(pickupDate, pickupTime) {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(pickupDate || '').trim());
+  if (!m) return false;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const day = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (Math.round((day.getTime() - today.getTime()) / 86400000) < 1) return false;
+  const wk = ['日', '一', '二', '三', '四', '五', '六'];
+  const p2 = (n) => String(n).padStart(2, '0');
+  const t = String(pickupTime || '').trim();
+  const time = /^\d{1,2}:\d{2}$/.test(t) ? t : '';
+  const hour = time ? parseInt(time, 10) : -1;
+  const period = hour < 0 ? '' : (hour < 11 ? '早上 ' : (hour < 14 ? '中午 ' : '下午 '));
+  const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  set('fwCalMonth', `${day.getMonth() + 1}月`);
+  set('fwCalDay', String(day.getDate()));
+  set('fwCalWeek', `星期${wk[day.getDay()]}`);
+  set('fwDateLine', `${p2(day.getMonth() + 1)}/${p2(day.getDate())}（星期${wk[day.getDay()]}）`);
+  set('fwTimeLine', period + time);
+  set('fwTodayLine', `今天是 ${p2(today.getMonth() + 1)}/${p2(today.getDate())}（${wk[today.getDay()]}）`);
+  document.getElementById('fwBanner').style.display = 'block';
+  return true;
 }
 function showTerminalPayment(result) {
   const outcome = paymentOutcome(result);
@@ -551,11 +617,13 @@ async function processPayment() {
       document.getElementById('success').querySelector('.title').textContent = '付款成功，訂單已送出。';
       document.getElementById('success').querySelector('.msg').textContent = '本筆 LINE Pay 已付清，請勿重複付款';
       showView('success');
+      let fwPickupDate = '', fwPickupTime = ''; // future-order-warning-20261203
       try {
         const orderPath = `orders/${orderDateKey}/${orderId}`;
         const orderRes = await boundedFetch(firebaseRestUrl(_dbUrl, orderPath, idToken));
         const orderData = await orderRes.json();
         if (orderData) {
+          fwPickupDate = String(orderData.pickupDate || ''); fwPickupTime = String(orderData.pickupTime || '');
           const dayNames = ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'];
           if (orderData.pickupDate || orderData.pickupTime) {
             let pickupStr = '';
@@ -580,6 +648,15 @@ async function processPayment() {
           }
         }
       } catch(e) { console.error(e); }
+      // future-order-warning-20261203：只有 LINE 線上點餐（index／LIFF）會顯示；桌邊點餐／POS／admin／電話後台不顯示。
+      //   讀不到訂單時用網址的 orderDateKey（= 取餐日）
+      if (returnPage === 'index') {
+        try {
+          if (showFutureOrderBanner(fwPickupDate || callbackOrderDateKey, fwPickupTime)) {
+            document.getElementById('pickupTimeInfo').style.display = 'none'; // 大提醒已含取餐日期時間，不重複
+          }
+        } catch (e) { console.error(e); }
+      }
       document.getElementById('phoneReminder').style.display = returnPage === 'dinein' ? 'none' : 'block';
       showView('success');
       if (returnPage === 'pos') {
