@@ -770,9 +770,11 @@
                                 <span v-else-if="menuAliasSaved">✅ 已儲存</span>
                                 <span v-else>💾 儲存到 Firebase</span>
                             </button>
+                            <button @click="menuAliasSyncNow" data-alias-sync-btn :disabled="menuAliasSaving || menuAliasDirty || menuAliasSync.state === 'busy' || !menuAliasRows.length" :title="menuAliasDirty ? '請先按「儲存」' : '把這裡這份別名寫到電話點餐（Pi）'" class="bg-amber-700 hover:bg-amber-600 disabled:opacity-50 text-white font-bold px-3 py-1.5 rounded-lg text-xs transition">⚡ 同步到電話點餐</button>
                         </div>
                     </div>
-                    <p class="text-slate-400 text-xs mb-4">資料路徑：<code class="text-cyan-300">settings/menu_alias</code>。Pi 的 <code class="text-cyan-300">/menu-alias</code> 已改唯讀，只做顯示。</p>
+                    <p class="text-slate-400 text-xs mb-1">資料路徑：<code class="text-cyan-300">settings/menu_alias</code>。按「儲存」後會<strong class="text-slate-200">自動同步到電話點餐</strong>（Pi 的 <code class="text-cyan-300">menu_alias.json</code>；語音點餐平板、POS 語音點餐也用這一份）。</p>
+                    <p data-alias-sync class="text-xs mb-4 min-h-[1rem]" :class="{ 'text-green-400': menuAliasSync.state === 'ok', 'text-amber-300': menuAliasSync.state === 'warn', 'text-red-400': menuAliasSync.state === 'err', 'text-slate-300': menuAliasSync.state === 'busy' }">{{ menuAliasSync.text }}</p>
 
                     <div class="bg-slate-700/50 border border-slate-600 rounded-lg p-3 mb-4">
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -4083,6 +4085,8 @@ window._resetCountUp = function() {
                 menuAliasLoaded: false,
                 menuAliasEditIdx: -1,
                 menuAliasForm: { alias: '', official: '' },
+                menuAliasSync: { state: '', text: '' },   // menu-alias-autosync-20261204：電話點餐（Pi）那份的狀態
+                menuAliasPi: null,                        // 電話點餐那份：{ count, fingerprint, updated_at }
                 newCategoryName: '',
                 newSubCategoryNames: {},
                 newPosTable: '',
@@ -4578,6 +4582,7 @@ window._resetCountUp = function() {
                 if (newSub === 'templates' && this.optionTemplates.length === 0) this.loadTemplates();
                 if (newSub === 'drinks' && this.standardDrinks.length === 0) this.loadStandardDrinks();
                 if (newSub === 'aliases' && !this.menuAliasLoaded) this.loadMenuAliases();
+                else if (newSub === 'aliases') this.checkMenuAliasPi();   // menu-alias-autosync-20261204
             }
         },
 
@@ -9866,6 +9871,7 @@ window._resetCountUp = function() {
                     self.menuAliasRows = rows;
                     self.menuAliasLoaded = true;
                     self.menuAliasDirty = false;
+                    self.checkMenuAliasPi();   // menu-alias-autosync-20261204
                 };
                 var fromSettings = self.settings && (self.settings.menu_alias || self.settings.menuAlias);
                 if ((Array.isArray(fromSettings) && fromSettings.length) || (fromSettings && typeof fromSettings === 'object' && Object.keys(fromSettings).length)) {
@@ -9925,6 +9931,98 @@ window._resetCountUp = function() {
                     if (this.menuAliasEditIdx === idx) this.cancelMenuAliasEdit();
                 }
             },
+            // ── menu-alias-autosync-20261204：同步到電話點餐（Pi 的 menu_alias.json）──
+            // 指紋：每一筆「別名 tab 正式名稱」各算 SHA-256，排序後用換行接起來再算一次（Pi 用一樣的算法比對）
+            aliasFingerprint: function(rows) {
+                if (!(window.crypto && window.crypto.subtle && window.TextEncoder)) return Promise.reject(new Error('這個瀏覽器不能算指紋（要用 https 開 manage）'));
+                var enc = new TextEncoder();
+                var hex = function(buf) { var a = new Uint8Array(buf), out = ''; for (var i = 0; i < a.length; i++) out += (a[i] < 16 ? '0' : '') + a[i].toString(16); return out; };
+                return Promise.all((rows || []).map(function(r) { return window.crypto.subtle.digest('SHA-256', enc.encode(r.alias + '\t' + r.official)).then(hex); }))
+                    .then(function(list) { list.sort(); return window.crypto.subtle.digest('SHA-256', enc.encode(list.join('\n'))).then(hex); });
+            },
+            kvPiSend: function(method, path, body) {   // 和 kvPiFetch 一樣用 manage 登入，可以 POST JSON；錯誤帶 status、data
+                var base = String((this.settings && this.settings.linePayServerUrl) || '').replace(/\/+$/, '');
+                var fail = function(msg, status, data) { var e = new Error(msg); e.status = status || 0; e.data = data || {}; return e; };
+                if (!base) return Promise.reject(fail('「店面設定」裡沒有 LINE Pay 伺服器網址（店內 Pi）'));
+                var user = auth.currentUser;
+                if (!user || typeof user.getIdToken !== 'function') return Promise.reject(fail('請重新登入 manage', 401));
+                return user.getIdToken().then(function(tok) {
+                    var opt = { method: method, headers: { Authorization: 'Bearer ' + tok }, cache: 'no-store' };
+                    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+                    return fetch(base + path, opt);
+                }).then(function(res) {
+                    return res.text().then(function(txt) {
+                        var d = {};
+                        try { d = JSON.parse(txt); } catch (e) {}
+                        if (res.ok) return d;
+                        if (res.status === 404 && !d.error) throw fail('Pi 還沒安裝 menu-alias-autosync-20261204', 404, d);
+                        if (res.status === 401) throw fail('這個帳號沒有權限（Pi 的 KIOSK_VOICE_ADMIN_UIDS）', 401, d);
+                        throw fail(d.error || ('HTTP ' + res.status), res.status, d);
+                    });
+                }, function(err) {
+                    // 帶登入時瀏覽器會先問 Pi（預檢）；Pi 還沒有這個網址時預檢失敗只會看到 Failed to fetch → 不帶登入再問一次，404 就是還沒裝
+                    var why = String((err && err.message) || err);
+                    return fetch(base + path, { cache: 'no-store' }).then(function(r) {
+                        if (r.status === 404) throw fail('Pi 還沒安裝 menu-alias-autosync-20261204', 404);
+                        throw fail('連不到店內 Pi：' + why);
+                    }, function() { throw fail('連不到店內 Pi（' + base + '）：' + why); });
+                });
+            },
+            checkMenuAliasPi: function() {   // 打開這一頁：看電話點餐那份和這裡一不一樣
+                var self = this;
+                if (!String((self.settings && self.settings.linePayServerUrl) || '').trim() || self.menuAliasSync.state === 'busy') return Promise.resolve();
+                var user = (typeof auth !== 'undefined' && auth) ? auth.currentUser : null;
+                if (!user) return Promise.resolve();
+                var rows = (self.menuAliasRows || []).map(function(r) { return { alias: r.alias, official: r.official }; });
+                return Promise.all([self.kvPiSend('GET', '/api/kiosk/voice/menu-alias/sync'), self.aliasFingerprint(rows)]).then(function(res) {
+                    var f = (res[0] && res[0].file) || {};
+                    self.menuAliasPi = f;
+                    if (self.menuAliasSync.state === 'busy' || self.menuAliasDirty) return;
+                    if (!f.configured || !f.exists) { self.menuAliasSync = { state: 'warn', text: '⚠️ Pi 上找不到電話點餐的別名檔（menu_alias.json）' }; return; }
+                    if (f.fingerprint === res[1]) self.menuAliasSync = { state: 'ok', text: '✅ 電話點餐（Pi）和這裡一樣：' + f.count + ' 筆' };
+                    else self.menuAliasSync = { state: 'warn', text: '⚠️ 電話點餐（Pi）那份和這裡不一樣：Pi ' + f.count + ' 筆（最後更新 ' + (f.updated_at || '?') + '），這裡 ' + rows.length + ' 筆。按「⚡ 同步到電話點餐」換成這裡這份' };
+                }).catch(function(err) {
+                    if (self.menuAliasSync.state === 'busy') return;
+                    var st = err && err.status;
+                    if (st === 404) self.menuAliasSync = { state: 'warn', text: '⚠️ Pi 還沒安裝 menu-alias-autosync-20261204：儲存後不會自動同步到電話點餐' };
+                    else if (st === 401) self.menuAliasSync = { state: 'warn', text: '⚠️ 這個帳號查不到電話點餐那份（Pi 的 KIOSK_VOICE_ADMIN_UIDS 沒有這個帳號）' };
+                    else self.menuAliasSync = { state: 'err', text: '⚠️ 查不到電話點餐那份：' + ((err && err.message) || err) };
+                });
+            },
+            syncMenuAliasesToPi: function(rows, force) {
+                var self = this;
+                rows = (rows || []).map(function(r) { return { alias: r.alias, official: r.official }; });
+                if (!rows.length) return Promise.resolve(false);
+                if (!String((self.settings && self.settings.linePayServerUrl) || '').trim()) {
+                    self.menuAliasSync = { state: 'warn', text: '⚠️ 沒有同步到電話點餐：「店面設定」裡沒有 LINE Pay 伺服器網址（店內 Pi）' };
+                    return Promise.resolve(false);
+                }
+                self.menuAliasSync = { state: 'busy', text: '⏳ 同步到電話點餐（Pi）中…' };
+                return self.aliasFingerprint(rows).then(function(fp) {
+                    return self.kvPiSend('POST', '/api/kiosk/voice/menu-alias/sync', { rows: rows, fingerprint: fp, count: rows.length, force: !!force });
+                }).then(function(d) {
+                    self.menuAliasPi = d.file || null;
+                    var when = d.at ? String(d.at).slice(5, 16).replace('-', '/') : '';
+                    self.menuAliasSync = d.method === 'same'
+                        ? { state: 'ok', text: '✅ 電話點餐（Pi）和這裡一樣：' + d.count + ' 筆' }
+                        : { state: 'ok', text: '✅ 已同步到電話點餐（Pi）：' + d.count + ' 筆（原本 ' + d.before_count + ' 筆' + (when ? '，' + when : '') + '）' };
+                    return true;
+                }).catch(function(err) {
+                    var d = (err && err.data) || {};
+                    if (err && err.status === 409 && d.need_force && !force) {
+                        if (window.confirm('這裡的別名只有 ' + d.count + ' 筆，電話點餐那份有 ' + d.before_count + ' 筆。\n確定要用這裡這份換掉電話點餐的別名嗎？（Pi 會先備份舊的）')) return self.syncMenuAliasesToPi(rows, true);
+                        self.menuAliasSync = { state: 'warn', text: '⚠️ 沒有同步到電話點餐（按了取消）：電話點餐那份照舊 ' + d.before_count + ' 筆' };
+                        return false;
+                    }
+                    var msg = String((err && err.message) || err).replace(/^沒有同步到電話點餐：/, '');
+                    self.menuAliasSync = { state: 'err', text: '⚠️ 沒有同步到電話點餐：' + msg + '。可以按「⚡ 同步到電話點餐」再試一次' };
+                    return false;
+                });
+            },
+            menuAliasSyncNow: function() {
+                if (this.menuAliasDirty) { alert('請先按「儲存」，再同步到電話點餐'); return; }
+                this.syncMenuAliasesToPi(this.menuAliasRows || []);
+            },
             saveMenuAliases: function() {
                 var self = this;
                 var normalized = self.normalizeMenuAliasRows(self.menuAliasRows || []);
@@ -9955,6 +10053,7 @@ window._resetCountUp = function() {
                         self.menuAliasDirty = false;
                         self.menuAliasSaved = true;
                         setTimeout(function(){ self.menuAliasSaved = false; }, 3000);
+                        self.syncMenuAliasesToPi(normalized);   // menu-alias-autosync-20261204：存好就同步到電話點餐
                     })
                     .catch(function(e) {
                         alert('儲存 menu_alias 失敗：' + (e && e.message ? e.message : e));
