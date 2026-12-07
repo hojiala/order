@@ -1865,6 +1865,12 @@
                     <label class="kv-field"><span class="kv-label"><b>客人說「沒有了／點完了」，平板先說</b><span>{{ kvCount('waitText', 20) }}</span></span>
                         <input v-model="kvForm.waitText" @input="kvDirty=true" maxlength="20" placeholder="留空＝只說「好的」" data-kv-wait class="rounded-lg border border-slate-600 bg-slate-900 px-2 py-1.5 text-sm text-white placeholder-slate-500">
                         <span class="kv-help">代替平常那聲「好的」，讓客人知道點餐員還會說結帳那句。和「好的」一樣由平板直接播，不用等。<br>每個聲音第一次要先存：那位客人結帳那句說完後，點餐員會多說一次這句（不會播出來），下一位客人起生效。改了句子或換聲音會重新存一次。</span></label>
+                    <!-- kiosk-voice-donewords-20261207 -->
+                    <label class="kv-field" data-kv-done-field><span class="kv-label"><b>點餐結束用語（客人說了就算點好了）</b><span>{{ kvDoneCount() }} / 30 句</span></span>
+                        <textarea v-model="kvForm.donePhrases" @input="kvDirty=true" rows="4" placeholder="一行一句，例如：&#10;就醬&#10;這樣OK&#10;我要結帳了" data-kv-done-words class="rounded-lg border border-slate-600 bg-slate-900 px-2 py-1.5 text-sm text-white placeholder-slate-500"></textarea>
+                        <span class="kv-help">客人整句說的是這些話，或點完餐最後一句是（例如「單點，不用飲料，點完了」），平板就當作按了「我點好了」：還有沒問完的先問，問完自動送單，不用等點餐員自己決定。<br>
+                            已經內建、不用再打：<b class="text-slate-300">沒有了、這樣就好、這樣就可以了、我點好了、點完了、就這樣、先這樣、就這些、不用了、好了、可以了、結帳、買單</b>。前後多了「嗯」「喔」「謝謝」「了」也算。<br>
+                            「不用了」「好了」這種也可能是回答（點餐員問「要加蛋嗎？」客人說「不用了」），點餐員剛問了別的問題時不算點好了。每句至少兩個字。<span v-if="kvDoneCount() > 30" class="kv-warn">超過 30 句，只會存前 30 句。</span></span></label>
                 </div>
 
                 <!-- kiosk-voice-english-20261129：英文點餐（外國客人） -->
@@ -5727,6 +5733,7 @@ window._resetCountUp = function() {
                     homeSteps: ['選內用或外帶', '說出想吃的餐點', '到櫃台結帳'],   // kiosk-voice-logs-20261101；kiosk-voice-dinemode-20261107 首頁改成內用／外帶兩顆按鈕
                     closingText: '請到櫃台結帳，謝謝您！',
                     waitText: '好的，請稍等',   // kiosk-voice-wait-20261110：客人說點完了，平板先說這句
+                    donePhrases: '',          // kiosk-voice-donewords-20261207：點餐結束用語（表單一行一句，存成陣列；內建的不用填）
                     enEnabled: true,          // kiosk-voice-english-20261129：首頁顯示「中文｜English」
                     enAuto: true,             // 顧客講英文就自動改用英文
                     enGreeting: "Hi! What would you like? You can just say the number on the menu.",
@@ -5766,7 +5773,7 @@ window._resetCountUp = function() {
                 var cfg = {};
                 Object.keys(base).forEach(function(k) {
                     var v = saved[k], d = base[k];
-                    if (k === 'keyterms') cfg[k] = Array.isArray(v) ? v.join('\n') : (typeof v === 'string' ? v : d);
+                    if (k === 'keyterms' || k === 'donePhrases') cfg[k] = Array.isArray(v) ? v.join('\n') : (typeof v === 'string' ? v : d);   // kiosk-voice-donewords-20261207：donePhrases 和辨識詞一樣，一行一句
                     else if (k === 'voiceByDay') cfg[k] = d.map(function(x, i) { return Array.isArray(v) && voices.some(function(o) { return o.id === v[i]; }) ? v[i] : ''; });
                     else if (Array.isArray(d)) cfg[k] = d.map(function(x, i) { var t = Array.isArray(v) && typeof v[i] === 'string' && v[i].trim() ? v[i] : x; return k === 'homeSteps' && t === '按蛋黃開始' ? x : t; });   // 舊的「按蛋黃開始」換成新預設
                     else if (k === 'enabled') cfg[k] = v !== false;
@@ -5791,6 +5798,15 @@ window._resetCountUp = function() {
                 var f = form || {}, base = this.kvDefaultConfig(), voices = this.kvVoices;
                 function txt(v, max) { return String(v == null ? '' : v).replace(/\r\n?/g, '\n').trim().slice(0, max); }
                 function num(v, lo, hi, d) { var n = Number(v); if (v === '' || v === null || v === undefined || !isFinite(n)) n = d; return Math.min(hi, Math.max(lo, n)); }
+                function doneList(text) {   // kiosk-voice-donewords-20261207：點餐結束用語 → 陣列（每句 2～20 字、同一句只留一次、最多 30 句）
+                    var out = [], seen = {};
+                    String(text == null ? '' : text).split(/[\n,，、;；]+/).forEach(function(t) {
+                        t = t.replace(/[「」『』"“”]/g, '').trim().slice(0, 20);
+                        var k = t.replace(/[\s。．.!！?？~～，,、]/g, '').toLowerCase();
+                        if (k.length >= 2 && !seen[k]) { seen[k] = 1; out.push(t); }
+                    });
+                    return out.slice(0, 30);
+                }
                 var terms = [], seen = {};
                 String(f.keyterms == null ? '' : f.keyterms).split(/[\n,，、;；]+/).forEach(function(s) {
                     s = s.trim().slice(0, 30);
@@ -5828,6 +5844,7 @@ window._resetCountUp = function() {
                     homeSteps: base.homeSteps.map(function(d, i) { return txt((f.homeSteps || [])[i], 16) || d; }),
                     closingText: txt(f.closingText, 40) || base.closingText,
                     waitText: txt(f.waitText, 20),
+                    donePhrases: doneList(f.donePhrases),   // kiosk-voice-donewords-20261207
                     volume: Math.round(num(f.volume, 0.5, 3, 1) * 10) / 10,
                     submitOrders: f.submitOrders !== false,
                     submitIncomplete: f.submitIncomplete === true,
@@ -6092,6 +6109,11 @@ window._resetCountUp = function() {
             },
             kvCount: function(field, max) {
                 return String((this.kvForm && this.kvForm[field]) || '').length + ' / ' + max;
+            },
+            kvDoneCount: function() {
+                var seen = {}, n = 0;
+                String((this.kvForm && this.kvForm.donePhrases) || '').split(/[\n,，、;；]+/).forEach(function(t) { var k = t.replace(/[「」『』"“”\s。．.!！?？~～]/g, '').toLowerCase(); if (k.length >= 2 && !seen[k]) { seen[k] = 1; n++; } });
+                return n;
             },
             kvTermCount: function() {
                 var seen = {}, n = 0;
