@@ -188,6 +188,11 @@
         .kv-rule-out small { color: #94a3b8; font-size: 12px; }
         .kv-range { width: 100%; accent-color: #10b981; }
         .kv-notice { border: 1px solid #065f46; background: rgba(6, 78, 59, .35); color: #6ee7b7; }
+        /* kiosk-voice-remote-20261207：遠端操作點餐機 */
+        .kv-remote-msg { border: 1px solid #334155; background: rgba(15, 23, 42, .6); color: #cbd5e1; white-space: pre-line; }
+        .kv-remote-msg.is-ok { border-color: #065f46; background: rgba(6, 78, 59, .35); color: #6ee7b7; }
+        .kv-remote-msg.is-bad { border-color: #92400e; background: rgba(120, 53, 15, .35); color: #fcd34d; }
+        .kv-remote-ack { margin-top: .35rem; color: #e2e8f0; font-size: .8125rem; }
         .kv-saved-at { margin-right: auto; }
         .kv-tabs { display: inline-flex; gap: 4px; padding: 4px; border-radius: 12px; border: 1px solid #334155; background: rgba(15, 23, 42, .6); margin-bottom: 14px; }
         .kv-tabs button { border: 0; border-radius: 9px; padding: 7px 16px; font-size: 14px; font-weight: 700; color: #cbd5e1; background: transparent; cursor: pointer; }
@@ -1789,6 +1794,22 @@
                         <input v-model="kvForm.pausedText" @input="kvDirty=true" maxlength="80" class="rounded-lg border border-slate-600 bg-slate-900 px-2 py-1.5 text-sm text-white placeholder-slate-500"></label>
                 </div>
 
+                <!-- kiosk-voice-remote-20261207：遠端操作點餐機（不用到店裡） -->
+                <div class="rounded-xl border border-slate-700 bg-slate-800 p-5 flex flex-col gap-3" data-kv-remote-card>
+                    <p class="font-bold text-white">遠端操作點餐機</p>
+                    <p class="kv-help">按了以後，點餐機在首頁沒人點餐時才會做（有客人在點餐就等點完、沒人碰螢幕 20 秒），大約 30 秒內開始。做完會回報在下面，📝 點餐紀錄也會多一筆「遠端…」。</p>
+                    <p class="kv-help"><b class="text-slate-200">重新整理點餐畫面：</b>上傳新版 kiosk-voice.html 之後按，點餐機就換成新版（畫面約 3 秒回來）。<br>
+                        <b class="text-slate-200">重新開機：</b>整台電腦重新開機，大約 2 分鐘不能語音點餐。點餐機要先裝 20261207 版的 kiosk-power（在店裡做一次）。</p>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" @click="kvRemoteSend('reload')" :disabled="kvRemote.busy || kvSaving" data-kv-remote-reload class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-black px-4 py-2 rounded-lg">🔄 重新整理點餐畫面</button>
+                        <button type="button" @click="kvRemoteSend('reboot')" :disabled="kvRemote.busy || kvSaving" data-kv-remote-reboot class="bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-amber-300 text-sm font-black px-4 py-2 rounded-lg">⏻ 重新開機</button>
+                        <span v-if="kvRemote.busy" class="text-sm text-slate-400">送出中…</span>
+                    </div>
+                    <div v-if="kvRemote.msg" class="kv-remote-msg rounded-lg px-3 py-2 text-sm" :class="{ 'is-ok': kvRemote.ok, 'is-bad': kvRemote.bad }" data-kv-remote-msg>{{ kvRemote.msg }}
+                        <p v-for="(a, i) in kvRemote.acks" :key="i" class="kv-remote-ack" data-kv-remote-ack>{{ a.device }}：{{ a.text }}</p>
+                    </div>
+                </div>
+
                 <!-- 說話內容 -->
                 <div class="rounded-xl border border-slate-700 bg-slate-800 p-5 flex flex-col gap-4">
                     <p class="font-bold text-white">說話內容</p>
@@ -2241,7 +2262,7 @@
                                 <span><span class="kv-chip" :class="kvSubmitClass(r.submit_status)">{{ kvSubmitLabel(r) }}</span></span>
                                 <span>{{ r.total ? '$' + r.total : '—' }}</span>
                                 <span class="kv-cost" :class="{ est: kvRowCost(r).est }" :title="kvCostTitle(kvRowCost(r))" data-kv-row-cost>{{ kvRowCost(r).usd != null ? 'NT$' + kvRowCost(r).twd.toFixed(1) : '' }}</span>
-                                <span class="kv-first">{{ r.first_text || '（沒有說話紀錄）' }}</span>
+                                <span class="kv-first">{{ r.first_text || (kvIsRemote(r) ? '遠端操作，點開看結果' : '（沒有說話紀錄）') }}</span>
                                 <span class="kv-mic" :title="r.audio_bytes ? '有錄音' : ''">{{ r.audio_bytes ? '🎙️' : '' }}</span>
                             </button>
                             <div v-if="kvLogs.open === r.id" class="kv-log-detail">
@@ -3931,6 +3952,7 @@ window._resetCountUp = function() {
                 kvRuleTry: { phrase: '吐司換全麥', dish: '' },
                 kvBill: { data: null, loading: false, loaded: false, error: '', at: 0 },   // kiosk-voice-billing-20261112：xAI 剩餘額度
                 kvRate: { open: false, value: '', msg: '', bad: false },   // kiosk-voice-twdrate-20261112：卡片上改匯率
+                kvRemote: { busy: false, id: '', action: '', sentAt: 0, until: 0, msg: '', ok: false, bad: false, acks: [], seen: {}, timer: 0 },   // kiosk-voice-remote-20261207
                 kvPin: { a: '', b: '', busy: false, msg: '', bad: false },   // kiosk-voice-exitpin-20261111：店員關閉點餐畫面的密碼（只在這頁，不存）   // kiosk-voice-rules-20261108：客製化規則「試試看」
                 // kiosk-voice-logs-20261101：點餐紀錄（Pi 保存的對話文字與錄音）
                 kvView: 'settings',
@@ -5890,6 +5912,8 @@ window._resetCountUp = function() {
                 var cfg = configOverride || self.kvNormalize(self.kvForm);
                 if (configOverride) cfg.updatedAt = new Date().toISOString();
                 var keepDirty = !!configOverride && self.kvDirty;
+                var prevRemote = (self.kvSavedConfig() || {}).remote;   // kiosk-voice-remote-20261207
+                if (prevRemote && !cfg.remote) cfg.remote = prevRemote;
                 self.kvSaving = true; self.kvError = ''; self.kvNotice = '';
                 var patch = { kioskVoice: cfg };
                 return self.writeSettingsPrimary(patch, function() { return update(ref(db, 'settings'), patch); }).then(function(result) {
@@ -5907,6 +5931,83 @@ window._resetCountUp = function() {
                     self.kvError = '語音點餐設定儲存失敗：' + String((err && err.message) || err || '未知錯誤');
                 }).finally(function() {
                     self.kvSaving = false;
+                });
+            },
+            // ── kiosk-voice-remote-20261207：遠端「重新整理點餐畫面」「重新開機」 ──
+            //   寫 settings.kioskVoice.remote = { id, action, at }；只改這一欄，其他沒存的修改不會一起送出
+            //   點餐機（kiosk-voice-remote-20261207 以後）在首頁每 20 秒讀設定，沒人點餐時才做；做完上傳一筆紀錄，這裡每 5 秒找那一筆
+            kvRemoteRead: function() {   // 先讀 PocketBase 最新的語音點餐設定（別台電腦剛存的不會被蓋掉）；讀不到就用這頁的
+                return readManageSettingsFromPocketBase(this.pocketBaseManageOptions({ timeoutMs: 6000 })).then(function(r) {
+                    var kv = r && r.ok && r.settings ? r.settings.kioskVoice : null;
+                    if (typeof kv === 'string') { try { kv = JSON.parse(kv); } catch (e) { kv = null; } }
+                    return kv && typeof kv === 'object' && !Array.isArray(kv) ? kv : null;
+                }).catch(function() { return null; });
+            },
+            kvRemoteSend: function(action) {
+                var self = this, R = this.kvRemote;
+                if (R.busy || this.kvSaving || (action !== 'reload' && action !== 'reboot')) return Promise.resolve(false);
+                if (action === 'reboot' && !window.confirm('確定要讓語音點餐機重新開機嗎？\n\n點餐機沒人點餐時才會開始；重新開機大約 2 分鐘，這段時間不能語音點餐。')) return Promise.resolve(false);
+                var at = new Date(), id = 'r' + at.getTime().toString(36) + Math.random().toString(36).slice(2, 6);
+                clearTimeout(R.timer);
+                R.busy = true; R.id = ''; R.msg = ''; R.ok = false; R.bad = false; R.acks = []; R.seen = {};
+                return this.kvRemoteRead().then(function(fresh) {
+                    var base = fresh || self.kvSavedConfig();
+                    var cfg = base ? JSON.parse(JSON.stringify(base)) : self.kvNormalize(self.kvDefaultConfig());
+                    cfg.remote = { id: id, action: action, at: at.toISOString() };
+                    var patch = { kioskVoice: cfg };
+                    return self.writeSettingsPrimary(patch, function() { return update(ref(db, 'settings'), patch); }).then(function(result) {
+                        if (result && result.fallback) throw new Error('PocketBase 這次沒有存到（只存到 Firebase 備援），點餐機收不到。請等 PocketBase 恢復後再按一次。');
+                        if (self.settings) self.settings.kioskVoice = JSON.parse(JSON.stringify(cfg));
+                        R.id = id; R.action = action; R.sentAt = at.getTime();
+                        R.until = Date.now() + (action === 'reboot' ? 8 : 4) * 60000;
+                        R.msg = '已送出（' + self.kvClock(at.getTime()) + '）。點餐機沒人點餐時就會' + (action === 'reboot' ? '重新開機，開好以後回報（大約 2～3 分鐘）' : '重新整理，好了會回報（通常 1 分鐘內）') + '…';
+                        R.timer = setTimeout(function() { self.kvRemoteWatch(); }, 5000);
+                        return true;
+                    });
+                }).catch(function(err) {
+                    R.bad = true;
+                    R.msg = '沒有送出：' + String((err && err.message) || err || '未知錯誤');
+                    return false;
+                }).finally(function() { R.busy = false; });
+            },
+            kvClock: function(ms) {
+                var d = new Date(ms), p = function(n) { return ('0' + n).slice(-2); };
+                return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+            },
+            kvIsRemote: function(r) { return /^remote_/.test(String((r && r.end_reason) || '')); },
+            kvRemoteWatch: function() {   // 找點餐機回報的那一筆紀錄
+                var self = this, R = this.kvRemote, id = R.id;
+                clearTimeout(R.timer);
+                if (!id) return Promise.resolve();
+                if (Date.now() > R.until) {
+                    R.id = ''; R.bad = true;
+                    R.msg = '還沒收到點餐機回報（' + self.kvClock(R.sentAt) + ' 送出）。可能是：\n・一直有客人在點餐（會等點完才做）\n・點餐機的畫面還是舊版：上傳新版 kiosk-voice.html 後，要先在店裡重新整理一次，以後才能遠端操作\n・點餐機沒開機或沒網路\n點餐機之後做了，📝 點餐紀錄還是會多一筆「遠端…」。';
+                    return Promise.resolve();
+                }
+                var day = this.lwTaipeiToday();
+                return this.kvPiFetch('/api/kiosk/voice/logs?date=' + encodeURIComponent(day)).then(function(d) {
+                    if (R.id !== id) return;
+                    var rows = (Array.isArray(d && d.logs) ? d.logs : []).filter(function(r) {
+                        return self.kvIsRemote(r) && !R.seen[r.id] && !(Date.parse(r.started_at || '') < R.sentAt - 120000);
+                    });
+                    return Promise.all(rows.map(function(r) {
+                        return self.kvPiFetch('/api/kiosk/voice/logs/' + encodeURIComponent(day) + '/' + encodeURIComponent(r.id)).then(function(x) { return (x && x.log) || {}; }, function() { return null; });
+                    })).then(function(logs) {
+                        if (R.id !== id) return;
+                        logs.forEach(function(l, i) {
+                            if (!l) return;   // 這次沒讀到：下次再讀
+                            R.seen[rows[i].id] = 1;
+                            if (!l.remote || l.remote.id !== id) return;
+                            R.acks.push({ device: l.device || '點餐機', reason: String(l.end_reason || ''), text: String(((l.events || [])[0] || {}).text || '') });
+                        });
+                        if (!R.acks.length) return;
+                        var fail = R.acks.some(function(a) { return a.reason === 'remote_reboot_fail'; });
+                        R.id = ''; R.ok = !fail; R.bad = fail;
+                        R.msg = fail ? '⚠️ 點餐機沒有重新開機（點餐畫面照常可以用）：' : (R.action === 'reboot' ? '✅ 重新開機好了：' : '✅ 重新整理好了：');
+                        if (self.kvLogs.loaded && self.kvLogs.date === day && !self.kvLogs.loading) self.kvLoadLogs();
+                    });
+                }).catch(function() {}).finally(function() {
+                    if (R.id === id) R.timer = setTimeout(function() { self.kvRemoteWatch(); }, 5000);
                 });
             },
             kvToggleEnabled: function(checked) {
@@ -6354,7 +6455,7 @@ window._resetCountUp = function() {
                     return self.kvPiFetch('/api/kiosk/voice/logs?date=' + encodeURIComponent(d)).then(function(x) { return Array.isArray(x.logs) ? x.logs : []; });
                 })).then(function(lists) {
                     if (seq !== S.seq) return;
-                    S.days = dates.map(function(d, i) { if (d < today) S.lists[d] = lists[i]; return { date: d, rows: lists[i] }; });
+                    S.days = dates.map(function(d, i) { if (d < today) S.lists[d] = lists[i]; return { date: d, rows: lists[i].filter(function(r) { return !self.kvIsRemote(r); }) }; });   // kiosk-voice-remote-20261207：遠端操作不算
                     var todo = [];
                     S.days.forEach(function(day) { day.rows.forEach(function(r) { if (!S.facts[day.date + '/' + r.id]) todo.push([day.date, r.id]); }); });
                     S.need = todo.length;
@@ -6525,6 +6626,7 @@ window._resetCountUp = function() {
             },
             kvEndLabel: function(reason) {
                 var map = { finished: '完成', idle: '客人沒再說話', timeup: '時間到', interrupted: '連線中斷', cancelled: '按了取消',
+                    remote_reload: '遠端重新整理', remote_reboot: '遠端重新開機', remote_reboot_fail: '沒有重新開機',   // kiosk-voice-remote-20261207
                     no_order: '沒點餐', idle_empty: '沒點餐（沒聲音）', timeup_empty: '沒點餐（時間到）' };
                 reason = String(reason || '');
                 if (map[reason]) return map[reason];
@@ -6534,14 +6636,15 @@ window._resetCountUp = function() {
             kvEndClass: function(reason) {
                 reason = String(reason || '');
                 if (reason === 'finished') return 'ok';
-                if (reason.indexOf('error_') === 0 || reason === 'interrupted') return 'bad';
+                if (reason.indexOf('error_') === 0 || reason === 'interrupted' || reason === 'remote_reboot_fail') return 'bad';
+                if (reason.indexOf('remote_') === 0) return 'mute';   // kiosk-voice-remote-20261207
                 if (/empty|no_order|cancelled/.test(reason)) return 'mute';
                 return 'warn';
             },
             kvSubmitLabel: function(r) {
                 var st = r.submit_status;
                 if (st === 'ok') return r.order_no ? 'No.' + String(r.order_no).padStart(3, '0') : '已送單';
-                return { trial: '試營運', fail: '送單失敗', pending: '送單中', not_sent: '沒送單' }[st] || '沒送單';
+                return { trial: '試營運', fail: '送單失敗', pending: '送單中', not_sent: '沒送單', remote: '—' }[st] || '沒送單';
             },
             kvSubmitClass: function(st) { return st === 'ok' ? 'ok' : (st === 'fail' ? 'bad' : 'mute'); },
             kvSubmitText: function(s) {
