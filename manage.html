@@ -193,6 +193,13 @@
         .kv-remote-msg.is-ok { border-color: #065f46; background: rgba(6, 78, 59, .35); color: #6ee7b7; }
         .kv-remote-msg.is-bad { border-color: #92400e; background: rgba(120, 53, 15, .35); color: #fcd34d; }
         .kv-remote-ack { margin-top: .35rem; color: #e2e8f0; font-size: .8125rem; }
+        /* kiosk-voice-wol-20261207：喚醒設定 */
+        .kv-wol { border: 1px solid #334155; border-radius: .75rem; background: rgba(15, 23, 42, .45); }
+        .kv-wol > summary { cursor: pointer; padding: .55rem .85rem; color: #cbd5e1; font-size: .875rem; font-weight: 700; }
+        .kv-wol-body { padding: 0 .85rem .85rem; display: flex; flex-direction: column; gap: .6rem; }
+        .kv-wol-net { font-size: .8125rem; color: #94a3b8; }
+        .kv-wol-net.is-ok { color: #6ee7b7; }
+        .kv-wol-net.is-bad { color: #fcd34d; }
         .kv-saved-at { margin-right: auto; }
         .kv-tabs { display: inline-flex; gap: 4px; padding: 4px; border-radius: 12px; border: 1px solid #334155; background: rgba(15, 23, 42, .6); margin-bottom: 14px; }
         .kv-tabs button { border: 0; border-radius: 9px; padding: 7px 16px; font-size: 14px; font-weight: 700; color: #cbd5e1; background: transparent; cursor: pointer; }
@@ -1799,15 +1806,42 @@
                     <p class="font-bold text-white">遠端操作點餐機</p>
                     <p class="kv-help">按了以後，點餐機在首頁沒人點餐時才會做（有客人在點餐就等點完、沒人碰螢幕 20 秒），大約 30 秒內開始。做完會回報在下面，📝 點餐紀錄也會多一筆「遠端…」。</p>
                     <p class="kv-help"><b class="text-slate-200">重新整理點餐畫面：</b>上傳新版 kiosk-voice.html 之後按，點餐機就換成新版（畫面約 3 秒回來）。<br>
-                        <b class="text-slate-200">重新開機：</b>整台電腦重新開機，大約 2 分鐘不能語音點餐。點餐機要先裝 20261207 版的 kiosk-power（在店裡做一次）。</p>
+                        <b class="text-slate-200">重新開機：</b>整台電腦重新開機，大約 2 分鐘不能語音點餐。點餐機要先裝 20261207 版的 kiosk-power（在店裡做一次）。<br>
+                        <b class="text-slate-200">關機：</b>整台電腦關機（和員工選單的「關機」一樣）。<br>
+                        <b class="text-slate-200">喚醒（開機）：</b>請店內 Pi 5 送 Wake-on-LAN 把關著的點餐機開起來。要先填好下面的「喚醒設定」，點餐機的 BIOS、網卡也要先設定好（見說明）。</p>
                     <div class="flex flex-wrap items-center gap-2">
                         <button type="button" @click="kvRemoteSend('reload')" :disabled="kvRemote.busy || kvSaving" data-kv-remote-reload class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-black px-4 py-2 rounded-lg">🔄 重新整理點餐畫面</button>
                         <button type="button" @click="kvRemoteSend('reboot')" :disabled="kvRemote.busy || kvSaving" data-kv-remote-reboot class="bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-amber-300 text-sm font-black px-4 py-2 rounded-lg">⏻ 重新開機</button>
+                        <button type="button" @click="kvRemoteSend('shutdown')" :disabled="kvRemote.busy || kvSaving" data-kv-remote-shutdown class="bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-red-300 text-sm font-black px-4 py-2 rounded-lg">⏼ 關機</button>
+                        <button type="button" @click="kvWolWake()" :disabled="kvWol.busy" data-kv-wol-wake class="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-black px-4 py-2 rounded-lg">⏰ 喚醒（開機）</button>
                         <span v-if="kvRemote.busy" class="text-sm text-slate-400">送出中…</span>
                     </div>
                     <div v-if="kvRemote.msg" class="kv-remote-msg rounded-lg px-3 py-2 text-sm" :class="{ 'is-ok': kvRemote.ok, 'is-bad': kvRemote.bad }" data-kv-remote-msg>{{ kvRemote.msg }}
                         <p v-for="(a, i) in kvRemote.acks" :key="i" class="kv-remote-ack" data-kv-remote-ack>{{ a.device }}：{{ a.text }}</p>
                     </div>
+                    <!-- kiosk-voice-wol-20261207：喚醒 -->
+                    <div v-if="kvWol.msg" class="kv-remote-msg rounded-lg px-3 py-2 text-sm" :class="{ 'is-ok': kvWol.ok, 'is-bad': kvWol.bad }" data-kv-wol-msg>{{ kvWol.msg }}
+                        <p v-for="(a, i) in kvWol.acks" :key="i" class="kv-remote-ack" data-kv-wol-ack>{{ a.device }}：{{ a.text }}</p>
+                    </div>
+                    <details class="kv-wol" :open="kvWol.open" @toggle="kvWolToggle($event)" data-kv-wol-settings>
+                        <summary>喚醒設定（點餐機的網卡實體位址）</summary>
+                        <div class="kv-wol-body">
+                            <p class="kv-help">在點餐機按 Win+R 輸入 <b>cmd</b>，打 <b>ipconfig /all</b>，看「乙太網路卡」（有線那一張）的「實體位址」和「IPv4 位址」。存在店內 Pi 5，不會放到公開的設定裡。</p>
+                            <div class="kv-grid">
+                                <label class="kv-field"><span class="kv-label"><b>網卡實體位址（MAC）</b></span>
+                                    <input v-model="kvWol.mac" maxlength="20" placeholder="例如 1C-69-7A-0B-2C-3D" data-kv-wol-mac class="rounded-lg border border-slate-600 bg-slate-900 px-2 py-1.5 text-sm text-white placeholder-slate-500"></label>
+                                <label class="kv-field"><span class="kv-label"><b>區網 IP</b></span>
+                                    <input v-model="kvWol.ip" maxlength="15" placeholder="例如 192.168.1.50" data-kv-wol-ip class="rounded-lg border border-slate-600 bg-slate-900 px-2 py-1.5 text-sm text-white placeholder-slate-500">
+                                    <span class="kv-help">建議填：Pi 5 會從同一個網段送。最好在路由器把這台設成固定 IP。</span></label>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button type="button" @click="kvWolSave()" :disabled="kvWol.saving || kvWol.loading" data-kv-wol-save class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-black px-4 py-2 rounded-lg">{{ kvWol.saving ? '儲存中…' : '儲存喚醒設定' }}</button>
+                                <span v-if="kvWol.loading" class="text-sm text-slate-400">讀取中…</span>
+                                <span v-if="kvWol.setMsg" class="text-sm" :class="kvWol.setBad ? 'text-red-300' : 'text-emerald-300'" data-kv-wol-set-msg>{{ kvWol.setMsg }}</span>
+                            </div>
+                            <p v-if="kvWol.loaded && kvWol.target" class="kv-wol-net" :class="kvWolNetClass()" data-kv-wol-net>{{ kvWolNetText() }}</p>
+                        </div>
+                    </details>
                 </div>
 
                 <!-- 說話內容 -->
@@ -2262,7 +2296,7 @@
                                 <span><span class="kv-chip" :class="kvSubmitClass(r.submit_status)">{{ kvSubmitLabel(r) }}</span></span>
                                 <span>{{ r.total ? '$' + r.total : '—' }}</span>
                                 <span class="kv-cost" :class="{ est: kvRowCost(r).est }" :title="kvCostTitle(kvRowCost(r))" data-kv-row-cost>{{ kvRowCost(r).usd != null ? 'NT$' + kvRowCost(r).twd.toFixed(1) : '' }}</span>
-                                <span class="kv-first">{{ r.first_text || (kvIsRemote(r) ? '遠端操作，點開看結果' : '（沒有說話紀錄）') }}</span>
+                                <span class="kv-first">{{ r.first_text || (kvIsRemote(r) ? (r.end_reason === 'kiosk_open' ? '點餐畫面打開了（點開看版本）' : '遠端操作，點開看結果') : '（沒有說話紀錄）') }}</span>
                                 <span class="kv-mic" :title="r.audio_bytes ? '有錄音' : ''">{{ r.audio_bytes ? '🎙️' : '' }}</span>
                             </button>
                             <div v-if="kvLogs.open === r.id" class="kv-log-detail">
@@ -3952,7 +3986,9 @@ window._resetCountUp = function() {
                 kvRuleTry: { phrase: '吐司換全麥', dish: '' },
                 kvBill: { data: null, loading: false, loaded: false, error: '', at: 0 },   // kiosk-voice-billing-20261112：xAI 剩餘額度
                 kvRate: { open: false, value: '', msg: '', bad: false },   // kiosk-voice-twdrate-20261112：卡片上改匯率
-                kvRemote: { busy: false, id: '', action: '', sentAt: 0, until: 0, msg: '', ok: false, bad: false, acks: [], seen: {}, timer: 0 },   // kiosk-voice-remote-20261207
+                kvRemote: { busy: false, id: '', action: '', sentAt: 0, until: 0, msg: '', ok: false, bad: false, acks: [], seen: {}, timer: 0, shutAt: 0 },   // kiosk-voice-remote-20261207
+                kvWol: { open: false, loaded: false, loading: false, saving: false, busy: false, mac: '', ip: '', target: null, sameNet: null, nets: [], setMsg: '', setBad: false,
+                    msg: '', ok: false, bad: false, acks: [], seen: {}, sentAt: 0, until: 0, timer: 0, watching: false },   // kiosk-voice-wol-20261207
                 kvPin: { a: '', b: '', busy: false, msg: '', bad: false },   // kiosk-voice-exitpin-20261111：店員關閉點餐畫面的密碼（只在這頁，不存）   // kiosk-voice-rules-20261108：客製化規則「試試看」
                 // kiosk-voice-logs-20261101：點餐紀錄（Pi 保存的對話文字與錄音）
                 kvView: 'settings',
@@ -5945,11 +5981,12 @@ window._resetCountUp = function() {
             },
             kvRemoteSend: function(action) {
                 var self = this, R = this.kvRemote;
-                if (R.busy || this.kvSaving || (action !== 'reload' && action !== 'reboot')) return Promise.resolve(false);
+                if (R.busy || this.kvSaving || ['reload', 'reboot', 'shutdown'].indexOf(action) === -1) return Promise.resolve(false);
                 if (action === 'reboot' && !window.confirm('確定要讓語音點餐機重新開機嗎？\n\n點餐機沒人點餐時才會開始；重新開機大約 2 分鐘，這段時間不能語音點餐。')) return Promise.resolve(false);
+                if (action === 'shutdown' && !window.confirm('確定要讓語音點餐機關機嗎？\n\n點餐機沒人點餐時才會關機。關機後要到店裡按電源，或按「⏰ 喚醒（開機）」（要先設定好）。')) return Promise.resolve(false);   // kiosk-voice-wol-20261207
                 var at = new Date(), id = 'r' + at.getTime().toString(36) + Math.random().toString(36).slice(2, 6);
                 clearTimeout(R.timer);
-                R.busy = true; R.id = ''; R.msg = ''; R.ok = false; R.bad = false; R.acks = []; R.seen = {};
+                R.busy = true; R.id = ''; R.msg = ''; R.ok = false; R.bad = false; R.acks = []; R.seen = {}; R.shutAt = 0;
                 return this.kvRemoteRead().then(function(fresh) {
                     var base = fresh || self.kvSavedConfig();
                     var cfg = base ? JSON.parse(JSON.stringify(base)) : self.kvNormalize(self.kvDefaultConfig());
@@ -5960,7 +5997,8 @@ window._resetCountUp = function() {
                         if (self.settings) self.settings.kioskVoice = JSON.parse(JSON.stringify(cfg));
                         R.id = id; R.action = action; R.sentAt = at.getTime();
                         R.until = Date.now() + (action === 'reboot' ? 8 : 4) * 60000;
-                        R.msg = '已送出（' + self.kvClock(at.getTime()) + '）。點餐機沒人點餐時就會' + (action === 'reboot' ? '重新開機，開好以後回報（大約 2～3 分鐘）' : '重新整理，好了會回報（通常 1 分鐘內）') + '…';
+                        R.msg = '已送出（' + self.kvClock(at.getTime()) + '）。點餐機沒人點餐時就會' + (action === 'reboot' ? '重新開機，開好以後回報（大約 2～3 分鐘）'
+                            : action === 'shutdown' ? '關機，關機前會先回報（通常 1 分鐘內）' : '重新整理，好了會回報（通常 1 分鐘內）') + '…';
                         R.timer = setTimeout(function() { self.kvRemoteWatch(); }, 5000);
                         return true;
                     });
@@ -5970,15 +6008,131 @@ window._resetCountUp = function() {
                     return false;
                 }).finally(function() { R.busy = false; });
             },
+            // ── kiosk-voice-wol-20261207：喚醒（請店內 Pi 5 送 Wake-on-LAN）──
+            kvWolErr: function(err) {
+                if (err && err.status === 404) return '店內 Pi 5 還沒安裝 kiosk-voice-wol-20261207（喚醒要靠 Pi 送）。';
+                return String((err && err.message) || err || '未知錯誤');
+            },
+            kvWolApply: function(d) {
+                var W = this.kvWol;
+                W.loaded = true;
+                W.target = d && d.target ? d.target : null;
+                W.sameNet = d ? d.same_net : null;
+                W.nets = d && Array.isArray(d.nets) ? d.nets : [];
+                if (W.target) { W.mac = W.target.mac; W.ip = W.target.ip || ''; }
+            },
+            kvWolLoad: function() {
+                var self = this, W = this.kvWol;
+                if (W.loading) return Promise.resolve(W.target);
+                W.loading = true; W.setMsg = ''; W.setBad = false;
+                return this.kvPiSend('GET', '/api/kiosk/voice/wol').then(function(d) {
+                    self.kvWolApply(d);
+                    if (!W.target) { W.setMsg = '還沒設定：填好按「儲存喚醒設定」。'; W.setBad = true; }
+                    return W.target;
+                }).catch(function(err) {
+                    W.setMsg = self.kvWolErr(err); W.setBad = true;
+                    return null;
+                }).finally(function() { W.loading = false; });
+            },
+            kvWolSave: function() {
+                var self = this, W = this.kvWol;
+                if (W.saving) return Promise.resolve(false);
+                W.saving = true; W.setMsg = ''; W.setBad = false;
+                return this.kvPiSend('POST', '/api/kiosk/voice/wol', { action: 'save', mac: String(W.mac || '').trim(), ip: String(W.ip || '').trim() }).then(function(d) {
+                    self.kvWolApply(d);
+                    W.setMsg = '已存好（' + W.target.mac + (W.target.ip ? '，' + W.target.ip : '') + '）。';
+                    return true;
+                }).catch(function(err) {
+                    W.setMsg = '沒有存好：' + self.kvWolErr(err); W.setBad = true;
+                    return false;
+                }).finally(function() { W.saving = false; });
+            },
+            kvWolToggle: function(e) {
+                this.kvWol.open = !!(e && e.target && e.target.open);
+                if (this.kvWol.open && !this.kvWol.loaded) this.kvWolLoad();
+            },
+            kvWolNetClass: function() {
+                var n = this.kvWol.sameNet;
+                return Array.isArray(n) ? (n.length ? 'is-ok' : 'is-bad') : '';
+            },
+            kvWolNetText: function() {
+                var W = this.kvWol, n = W.sameNet, nets = (W.nets || []).join('、') || '讀不到';
+                if (!Array.isArray(n)) return '沒填區網 IP：Pi 5 只送 255.255.255.255，點餐機要和 Pi 5 在同一個網段才收得到（Pi 5 的網段：' + nets + '）。';
+                if (n.length) return '✅ 點餐機和 Pi 5 在同一個網段（' + n.join('、') + '），喚醒封包送得到。';
+                return '⚠️ 點餐機的 IP 不在 Pi 5 的網段裡（Pi 5：' + nets + '），喚醒封包可能到不了。請確認 IP 有沒有填錯。';
+            },
+            kvWolWake: function() {
+                var self = this, W = this.kvWol;
+                if (W.busy) return Promise.resolve(false);
+                clearTimeout(W.timer);
+                W.busy = true; W.msg = ''; W.ok = false; W.bad = false; W.acks = []; W.seen = {}; W.watching = false;
+                var ready = W.loaded && W.target ? Promise.resolve(W.target) : this.kvWolLoad();
+                return ready.then(function(target) {
+                    if (!target) {
+                        W.open = true;
+                        throw new Error(W.setMsg && W.setBad && !/還沒設定/.test(W.setMsg) ? W.setMsg : '還沒設定點餐機的網卡實體位址：請先在下面「喚醒設定」填好、按儲存。');
+                    }
+                    var at = Date.now();
+                    return self.kvPiSend('POST', '/api/kiosk/voice/wol', { action: 'wake' }).then(function(d) {
+                        W.sentAt = at; W.until = Date.now() + 6 * 60000; W.watching = true; W.ok = true;
+                        var to = (d.sent || []).filter(function(x) { return x.ok; }).map(function(x) { return x.to; }).join('、');
+                        W.msg = '已從店內 Pi 5 送出喚醒封包（' + self.kvClock(at) + '，送到 ' + to + '）。點餐機開機、點餐畫面打開後會回報（大約 1～3 分鐘）…';
+                        if (Array.isArray(d.same_net) && !d.same_net.length) W.msg += '\n⚠️ 點餐機的 IP 不在 Pi 5 的網段裡，可能收不到。';
+                        W.timer = setTimeout(function() { self.kvWolWatch(); }, 10000);
+                        return true;
+                    });
+                }).catch(function(err) {
+                    W.ok = false; W.bad = true; W.msg = '沒有喚醒：' + self.kvWolErr(err);
+                    return false;
+                }).finally(function() { W.busy = false; });
+            },
+            kvWolWatch: function() {   // 等點餐機上傳「點餐畫面打開」（或任何一筆遠端回報）
+                var self = this, W = this.kvWol, sentAt = W.sentAt;
+                clearTimeout(W.timer);
+                if (!W.watching) return Promise.resolve();
+                if (Date.now() > W.until) {
+                    W.watching = false; W.ok = false; W.bad = true;
+                    W.msg = '還沒收到點餐機開機的回報（' + self.kvClock(sentAt) + ' 送出喚醒）。可能是：\n・點餐機本來就開著（開著不會再回報）\n・BIOS 的 Wake on LAN、網卡的「關機網路喚醒」沒開，或 Windows 的「快速啟動」沒關\n・點餐機和 Pi 5 不在同一個網段、MAC 填錯\n・開機後停在 Windows 登入畫面（沒設自動登入），點餐畫面沒打開\n・停電後重新來電（有些電腦停過電就要先按一次電源）';
+                    return Promise.resolve();
+                }
+                var day = this.lwTaipeiToday();
+                return this.kvPiFetch('/api/kiosk/voice/logs?date=' + encodeURIComponent(day)).then(function(d) {
+                    if (!W.watching || W.sentAt !== sentAt) return;
+                    var rows = (Array.isArray(d && d.logs) ? d.logs : []).filter(function(r) {
+                        return /^(kiosk_open|remote_reboot|remote_reload)$/.test(String(r.end_reason || '')) && !W.seen[r.id] && !(Date.parse(r.started_at || '') < sentAt - 60000);
+                    });
+                    return Promise.all(rows.map(function(r) {
+                        return self.kvPiFetch('/api/kiosk/voice/logs/' + encodeURIComponent(day) + '/' + encodeURIComponent(r.id)).then(function(x) { return (x && x.log) || {}; }, function() { return null; });
+                    })).then(function(logs) {
+                        if (!W.watching || W.sentAt !== sentAt) return;
+                        logs.forEach(function(l, i) {
+                            if (!l) return;
+                            W.seen[rows[i].id] = 1;
+                            W.acks.push({ device: l.device || '點餐機', text: String(((l.events || [])[0] || {}).text || '') });
+                        });
+                        if (!W.acks.length) return;
+                        W.watching = false; W.ok = true; W.bad = false;
+                        W.msg = '✅ 點餐機開機了：';
+                        if (self.kvLogs.loaded && self.kvLogs.date === day && !self.kvLogs.loading) self.kvLoadLogs();
+                    });
+                }).catch(function() {}).finally(function() {
+                    if (W.watching && W.sentAt === sentAt) W.timer = setTimeout(function() { self.kvWolWatch(); }, 5000);
+                });
+            },
             kvClock: function(ms) {
                 var d = new Date(ms), p = function(n) { return ('0' + n).slice(-2); };
                 return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
             },
-            kvIsRemote: function(r) { return /^remote_/.test(String((r && r.end_reason) || '')); },
+            kvIsRemote: function(r) { return /^(remote_|kiosk_open$)/.test(String((r && r.end_reason) || '')); },   // kiosk-voice-wol-20261207：點餐畫面打開也不算進統計
             kvRemoteWatch: function() {   // 找點餐機回報的那一筆紀錄
                 var self = this, R = this.kvRemote, id = R.id;
                 clearTimeout(R.timer);
                 if (!id) return Promise.resolve();
+                if (Date.now() > R.until && R.shutAt) {   // kiosk-voice-wol-20261207：說了「收到、關機」之後 40 秒沒有再回報 → 關掉了
+                    R.id = ''; R.ok = true; R.bad = false;
+                    R.msg = '✅ 關機了：點餐機收到後沒有再回報「沒有關機」，表示已經關掉。';
+                    return Promise.resolve();
+                }
                 if (Date.now() > R.until) {
                     R.id = ''; R.bad = true;
                     R.msg = '還沒收到點餐機回報（' + self.kvClock(R.sentAt) + ' 送出）。可能是：\n・一直有客人在點餐（會等點完才做）\n・點餐機的畫面還是舊版：上傳新版 kiosk-voice.html 後，要先在店裡重新整理一次，以後才能遠端操作\n・點餐機沒開機或沒網路\n點餐機之後做了，📝 點餐紀錄還是會多一筆「遠端…」。';
@@ -6001,9 +6155,16 @@ window._resetCountUp = function() {
                             R.acks.push({ device: l.device || '點餐機', reason: String(l.end_reason || ''), text: String(((l.events || [])[0] || {}).text || '') });
                         });
                         if (!R.acks.length) return;
-                        var fail = R.acks.some(function(a) { return a.reason === 'remote_reboot_fail'; });
+                        var fail = R.acks.some(function(a) { return /_fail$/.test(a.reason); });
+                        if (R.action === 'shutdown' && !fail) {   // kiosk-voice-wol-20261207：收到了，再等 40 秒看有沒有「沒有關機」
+                            if (!R.shutAt) { R.shutAt = Date.now(); R.until = R.shutAt + 40000; }
+                            R.ok = true; R.bad = false;
+                            R.msg = '✅ 點餐機收到了，正在關機（再等 40 秒確認）：';
+                            return;
+                        }
                         R.id = ''; R.ok = !fail; R.bad = fail;
-                        R.msg = fail ? '⚠️ 點餐機沒有重新開機（點餐畫面照常可以用）：' : (R.action === 'reboot' ? '✅ 重新開機好了：' : '✅ 重新整理好了：');
+                        R.msg = fail ? (R.action === 'shutdown' ? '⚠️ 點餐機沒有關機（點餐畫面照常可以用）：' : '⚠️ 點餐機沒有重新開機（點餐畫面照常可以用）：')
+                            : (R.action === 'reboot' ? '✅ 重新開機好了：' : '✅ 重新整理好了：');
                         if (self.kvLogs.loaded && self.kvLogs.date === day && !self.kvLogs.loading) self.kvLoadLogs();
                     });
                 }).catch(function() {}).finally(function() {
@@ -6627,6 +6788,7 @@ window._resetCountUp = function() {
             kvEndLabel: function(reason) {
                 var map = { finished: '完成', idle: '客人沒再說話', timeup: '時間到', interrupted: '連線中斷', cancelled: '按了取消',
                     remote_reload: '遠端重新整理', remote_reboot: '遠端重新開機', remote_reboot_fail: '沒有重新開機',   // kiosk-voice-remote-20261207
+                    remote_shutdown: '遠端關機', remote_shutdown_fail: '沒有關機', kiosk_open: '點餐畫面打開',   // kiosk-voice-wol-20261207
                     no_order: '沒點餐', idle_empty: '沒點餐（沒聲音）', timeup_empty: '沒點餐（時間到）' };
                 reason = String(reason || '');
                 if (map[reason]) return map[reason];
@@ -6636,8 +6798,8 @@ window._resetCountUp = function() {
             kvEndClass: function(reason) {
                 reason = String(reason || '');
                 if (reason === 'finished') return 'ok';
-                if (reason.indexOf('error_') === 0 || reason === 'interrupted' || reason === 'remote_reboot_fail') return 'bad';
-                if (reason.indexOf('remote_') === 0) return 'mute';   // kiosk-voice-remote-20261207
+                if (reason.indexOf('error_') === 0 || reason === 'interrupted' || /^remote_.*_fail$/.test(reason)) return 'bad';
+                if (reason.indexOf('remote_') === 0 || reason === 'kiosk_open') return 'mute';   // kiosk-voice-remote-20261207
                 if (/empty|no_order|cancelled/.test(reason)) return 'mute';
                 return 'warn';
             },
