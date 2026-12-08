@@ -211,6 +211,11 @@
         .kv-log-row .kv-first { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #94a3b8; }
         .kv-log-row .kv-cost { color: #fcd34d; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }   /* kiosk-voice-milktea-20261117 */
         .kv-log-row .kv-cost.est { color: #a8a29e; }
+        .kv-log-head, .kv-log-head:hover { cursor: default; background: #0f172a; color: #94a3b8; font-size: 12px; font-weight: 700; padding: 7px 12px; border-bottom: 1px solid #334155; }   /* kiosk-voice-logtabs-20261208：欄位標題 */
+        .kv-log-head .kv-first { color: #94a3b8; }
+        .kv-log-head .kv-mic { font-size: 11px; white-space: nowrap; }
+        .kv-log-tabs { align-self: flex-start; }
+        .kv-log-tabs button { font-size: 13px; padding: 6px 14px; }
         .kv-cost-line { color: #fcd34d; }
         .kv-rate-hint { color: #94a3b8; font-size: 12px; }   /* kiosk-voice-fxrate-20261119 */
         @media (max-width: 640px) { .kv-log-row { grid-template-columns: 62px 1fr 74px 50px 64px; } .kv-log-row .kv-first, .kv-log-row .kv-mic { display: none; } }
@@ -2198,7 +2203,7 @@
             <div v-if="kvView === 'logs'" class="flex flex-col gap-4">
                 <div class="rounded-xl border border-slate-700 bg-slate-800 p-5 flex flex-col gap-3">
                     <div class="flex items-center justify-between gap-3 flex-wrap">
-                        <p class="font-bold text-white">點餐紀錄 <span class="text-xs font-normal text-slate-400">{{ kvLogs.date ? kvLogs.date.slice(5).replace('-', '/') : '' }}・{{ kvLogs.rows.length }} 筆</span></p>
+                        <p class="font-bold text-white">點餐紀錄 <span class="text-xs font-normal text-slate-400" data-kv-log-count>{{ kvLogs.date ? kvLogs.date.slice(5).replace('-', '/') : '' }}・{{ kvNumbered(kvLogs.rows) }} 筆<template v-if="kvUnnumbered(kvLogs.rows)">（另有 {{ kvUnnumbered(kvLogs.rows) }} 次沒拿到流水號）</template></span></p>
                         <div class="flex items-center gap-2">
                             <input type="date" v-model="kvLogs.date" :max="lwTaipeiToday()" @change="kvLoadLogs()" data-kv-logdate class="rounded-lg border border-slate-600 bg-slate-900 px-2 py-1 text-xs text-white">
                             <button type="button" @click="kvLoadLogs()" :disabled="kvLogs.loading" class="bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-white text-xs font-bold px-3 py-1.5 rounded-lg">{{ kvLogs.loading ? '讀取中…' : '重新整理' }}</button>
@@ -2206,7 +2211,7 @@
                     </div>
                     <p v-if="kvLogs.usage" class="kv-help">今天已用 <b class="text-white">{{ kvLogs.usage.today }}</b> / 上限 {{ kvLogs.usage.daily_limit }} 次（{{ kvLogs.usage.limit_source === 'manage' ? 'manage 設定' : 'Pi 預設' }}）・紀錄保存 {{ kvLogs.usage.log_days }} 天・已用 {{ kvLogs.usage.disk_mb }} MB / {{ kvLogs.usage.max_mb }} MB<span v-if="kvLogs.usage.today"> ・「今天已用」是 Pi 這次開機以來的次數</span></p>
                     <div v-if="kvLogs.days.length" class="kv-days">
-                        <button v-for="d in kvLogs.days.slice(0, 14)" :key="d.date" type="button" :class="{ on: d.date === kvLogs.date }" @click="kvLogs.date = d.date; kvLoadLogs()">{{ d.date.slice(5).replace('-', '/') }}（{{ d.count }}）</button>
+                        <button v-for="d in kvLogs.days.slice(0, 14)" :key="d.date" type="button" :class="{ on: d.date === kvLogs.date }" @click="kvLogs.date = d.date; kvLoadLogs()">{{ d.date.slice(5).replace('-', '/') }}（{{ kvDayChip(d) }}）</button>
                     </div>
                     <!-- kiosk-voice-voices-20261107：每日統計 -->
                     <div v-if="kvLogs.loaded && !kvLogs.error" class="kv-stats" data-kv-stats>
@@ -2256,8 +2261,17 @@
                         <p v-if="kvStats.error" class="text-xs text-red-300">{{ kvStats.error }}</p>
                     </div>
                     <p v-if="kvLogs.error" class="rounded-lg border border-red-800 bg-red-900/30 px-3 py-2 text-sm text-red-300">{{ kvLogs.error }}</p>
-                    <div v-if="kvLogs.rows.length" class="kv-logs">
-                        <div v-for="r in kvLogs.rows" :key="r.id" class="kv-log" :class="{ open: kvLogs.open === r.id }">
+                    <!-- kiosk-voice-logtabs-20261208：點餐／開機・遠端操作 分開 -->
+                    <div v-if="kvLogs.loaded && !kvLogs.error" class="kv-seg kv-log-tabs" data-kv-log-tabs>
+                        <button type="button" :class="{ on: kvLogs.tab !== 'sys' }" @click="kvLogTab('orders')" data-kv-tab-orders>🧾 點餐</button>
+                        <button type="button" :class="{ on: kvLogs.tab === 'sys' }" @click="kvLogTab('sys')" data-kv-tab-sys>🖥️ 開機・遠端操作（{{ kvSysRows().length }}）</button>
+                    </div>
+                    <div v-if="kvTabRows().length" class="kv-logs">
+                        <div class="kv-log-row kv-log-head" data-kv-log-head>
+                            <template v-if="kvLogs.tab === 'sys'"><span>時間</span><span>類型</span><span></span><span></span><span></span><span class="kv-first">說明</span><span class="kv-mic"></span></template>
+                            <template v-else><span>時間</span><span>結果</span><span>流水號</span><span>金額</span><span>AI 費用</span><span class="kv-first">客人第一句</span><span class="kv-mic">錄音</span></template>
+                        </div>
+                        <div v-for="r in kvTabRows()" :key="r.id" class="kv-log" :class="{ open: kvLogs.open === r.id }">
                             <button type="button" class="kv-log-row" @click="kvOpenLog(r)" :data-kv-log="r.id">
                                 <span>{{ kvTime(r.started_at) }}</span>
                                 <span><span class="kv-chip" :class="kvEndClass(r.end_reason)">{{ kvEndLabel(r.end_reason) }}</span></span>
@@ -2298,7 +2312,7 @@
                             </div>
                         </div>
                     </div>
-                    <p v-else-if="kvLogs.loaded && !kvLogs.error && !kvLogs.loading" class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-3 text-center text-sm text-slate-400">這一天沒有語音點餐紀錄。</p>
+                    <p v-else-if="kvLogs.loaded && !kvLogs.error && !kvLogs.loading" class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-3 text-center text-sm text-slate-400">{{ kvLogs.tab === 'sys' ? '這一天沒有開機或遠端操作的紀錄。' : '這一天沒有語音點餐紀錄。' }}</p>
                     <p class="kv-help">紀錄存在店裡的 Pi。只有 manage 管理員帳號看得到；點開那筆就會載入錄音，按 ▶ 才會出聲。</p>
                 </div>
             </div>
@@ -3958,7 +3972,7 @@ window._resetCountUp = function() {
                 kvPin: { a: '', b: '', busy: false, msg: '', bad: false },   // kiosk-voice-exitpin-20261111：店員關閉點餐畫面的密碼（只在這頁，不存）   // kiosk-voice-rules-20261108：客製化規則「試試看」
                 // kiosk-voice-logs-20261101：點餐紀錄（Pi 保存的對話文字與錄音）
                 kvView: 'settings',
-                kvLogs: { date: '', rows: [], days: [], usage: null, loading: false, loaded: false, error: '', open: '', detail: null, detailLoading: false, audioUrl: '', audioLoading: false, audioError: '' },
+                kvLogs: { date: '', rows: [], days: [], usage: null, loading: false, loaded: false, error: '', open: '', detail: null, detailLoading: false, audioUrl: '', audioLoading: false, audioError: '', tab: 'orders', dayN: {}, daySeq: 0 },   // kiosk-voice-logtabs-20261208：tab、dayN（日期按鈕的筆數）
                 kvWeekOrder: [1, 2, 3, 4, 5, 6, 0],   // kiosk-voice-dayvoice-20261106：畫面從週一排到週日（存的時候 0＝週日，和平板 getDay() 一樣）
                 // kiosk-voice-voices-20261107：xAI 現在的 28 種聲音（說明是 xAI 的英文描述翻成中文；group 0 原本的、1 xAI 標示適合客服／銷售／助理、2 其他）
                 kvVoices: [
@@ -6421,12 +6435,57 @@ window._resetCountUp = function() {
                     L.rows = Array.isArray(d.logs) ? d.logs : [];
                     L.days = Array.isArray(d.days) ? d.days : [];
                     L.usage = d.usage || null;
+                    self.kvDayNote(L.date, L.rows);   // kiosk-voice-logtabs-20261208
+                    self.kvDayFill();
                 }).catch(function(err) {
                     L.rows = []; L.error = String((err && err.message) || err);
                 }).finally(function() {
                     L.loading = false; L.loaded = true;
                     if (!L.error) self.kvStatsLoad();   // kiosk-voice-voices-20261107：每日統計跟著重算
                 });
+            },
+            // ── kiosk-voice-logtabs-20261208：筆數＝拿到流水號的；點餐／開機・遠端操作分兩個標籤 ──
+            kvNumbered: function(rows) { var self = this; return (rows || []).filter(function(r) { return !self.kvIsRemote(r) && r.order_no; }).length; },
+            kvUnnumbered: function(rows) { var self = this; return (rows || []).filter(function(r) { return !self.kvIsRemote(r) && !r.order_no; }).length; },
+            kvSysRows: function() { var self = this; return (this.kvLogs.rows || []).filter(function(r) { return self.kvIsRemote(r); }); },
+            kvTabRows: function() { var self = this, sys = this.kvLogs.tab === 'sys'; return (this.kvLogs.rows || []).filter(function(r) { return self.kvIsRemote(r) === sys; }); },
+            kvLogTab: function(tab) {
+                var L = this.kvLogs;
+                if (L.tab === tab) return;
+                L.tab = tab; L.open = ''; L.detail = null; this.kvClearAudio();
+            },
+            // 日期按鈕的數字：Pi 給的是那天的檔案數（d.count），拿來判斷那天有沒有新紀錄；筆數由 manage 自己數
+            kvDayChip: function(d) { var c = this.kvLogs.dayN[d.date]; return c && c.files === d.count ? c.orders : '…'; },
+            kvDayNote: function(date, rows) {
+                var L = this.kvLogs, day = (L.days || []).filter(function(x) { return x.date === date; })[0];
+                if (!day) return;
+                L.dayN[date] = { files: day.count, orders: this.kvNumbered(rows) };
+                if (date >= this.lwTaipeiToday()) return;   // 今天還會變：不存
+                try {
+                    var keep = {}, all = JSON.parse(localStorage.getItem('kv_day_orders_v1') || '{}') || {}, oldest = (L.days[L.days.length - 1] || {}).date || '';
+                    all[date] = L.dayN[date];
+                    Object.keys(all).forEach(function(k) { if (k >= oldest) keep[k] = all[k]; });   // Pi 已經刪掉的日子不留
+                    localStorage.setItem('kv_day_orders_v1', JSON.stringify(keep));
+                } catch (e) {}
+            },
+            kvDayFill: function() {   // 日期按鈕上還不知道（或那天又多了紀錄）的，一天一天問 Pi
+                var self = this, L = this.kvLogs, S = this.kvStats, seq = ++L.daySeq, today = this.lwTaipeiToday();
+                try {
+                    var saved = JSON.parse(localStorage.getItem('kv_day_orders_v1') || '{}') || {};
+                    Object.keys(saved).forEach(function(k) { if (k < today && !L.dayN[k] && saved[k] && typeof saved[k].orders === 'number') L.dayN[k] = saved[k]; });
+                } catch (e) {}
+                var todo = (L.days || []).slice(0, 14).filter(function(d) { var c = L.dayN[d.date]; return !(c && c.files === d.count); });
+                function next() {
+                    if (seq !== L.daySeq || !todo.length) return Promise.resolve();
+                    var d = todo.shift();
+                    if (S.lists[d.date] && d.date < today && S.lists[d.date].length === d.count) { self.kvDayNote(d.date, S.lists[d.date]); return next(); }   // 統計（最近 7 天）已經讀過，筆數也一樣
+                    return self.kvPiFetch('/api/kiosk/voice/logs?date=' + encodeURIComponent(d.date)).then(function(x) {
+                        var rows = Array.isArray(x.logs) ? x.logs : [];
+                        if (d.date < today) S.lists[d.date] = rows;
+                        self.kvDayNote(d.date, rows);
+                    }, function() {}).then(next);
+                }
+                return next();
             },
             kvOpenLog: function(r) {
                 var L = this.kvLogs;
