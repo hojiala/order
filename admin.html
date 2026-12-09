@@ -100,6 +100,10 @@
                         <div v-else-if="isLineSourceOrder(order)" class="bg-green-500 text-white text-xs font-bold px-3 py-1 text-center tracking-widest">
                             🟢 LINE 專屬訂單
                         </div>
+                        <!-- dm-photo-pos-20261209：DM 拍照點餐 -->
+                        <div v-else-if="order.source === 'dm_photo'" class="text-white text-xs font-bold px-3 py-1 text-center tracking-widest" style="background:#be185d;">
+                            📝 DM 拍照單（{{ (order.type === 'dinein' || order.pickupMode === 'dinein') ? '內用' : '外帶' }}）<span v-if="isDmDraftOrder(order)">・待出單</span>
+                        </div>
                         <div v-else-if="order.source === 'qrcode'" class="bg-purple-500 text-white text-xs font-bold px-3 py-1 text-center tracking-widest">
                             📱 掃碼內用
                         </div>
@@ -2985,6 +2989,10 @@
                 normalizeIncomingOrders(list) {
                     return (Array.isArray(list) ? list : []).map((order) => this.normalizeIncomingOrder(order));
                 },
+                // dm-photo-pos-20261209：DM 拍照「送進 POS 再改（先不出單）」的單：print_task 是 dm_draft_…＝還沒出過工單
+                isDmDraftOrder(order) {
+                    return !!order && String(order.source || '') === 'dm_photo' && /^dm_draft/.test(String(order.print_task || ''));
+                },
                 isLineSourceOrder(order) {
                     if (!order || typeof order !== 'object') return false;
                     const src = String(order.source || '').toLowerCase();
@@ -4391,7 +4399,9 @@
                         if (!refundPrintTask) {
                             const cancelTask = `cancel_${Date.now()}`;
                             await set(taskRef, cancelTask);
-                            this.writeToPrintQueue(order.id, cancelTask, latestOrder);
+                            // dm-photo-pos-20261209：DM「送進 POS 再改」還沒出過工單就取消 → 廚房沒收過這張，不印取消單
+                            const dmDraftCancel = String(order.source || '') === 'dm_photo' && /^dm_draft/.test(String(order.print_task || ''));
+                            if (!dmDraftCancel) this.writeToPrintQueue(order.id, cancelTask, latestOrder);
                         }
                     } catch (err) {
                         this.toast('❌ 取消訂單失敗：' + err);
@@ -4684,6 +4694,10 @@
                         // revived-order-revenue-20261110：修改途中樹莓派可能剛好把 LINE Pay 沒付成的單撤單（PB 記 wasCancelled=true），
                         //   admin 手上還是撤單前的內容，存檔會把狀態寫回進行中，但 PB 會保留撤單記號 → 進行中的單存檔時一律明確送 wasCancelled=false
                         if (['new', 'making', 'done'].includes(String(orderForMirror.status || '').toLowerCase())) upd.wasCancelled = false;
+                        // dm-photo-pos-20261209：DM 拍照「送進 POS 再改」的單（print_task=dm_draft_…）還沒出過工單 → 這次存檔＝第一次出單：
+                        //   一般工單（不是「修改」單），print_task 換成 kitchen_… 一起存；LINE Pay 待付款照舊付款後才印
+                        const dmDraftTask = (String(orderForMirror.source || '') === 'dm_photo' && /^dm_draft/.test(String(orderForMirror.print_task || '')) && !(isLinePay && newPayStatus === 'pending')) ? `kitchen_${Date.now()}` : '';
+                        if (dmDraftTask) upd.print_task = dmDraftTask;
                         // lucky-wheel-20261025：保留原本抽到的折扣（同一個%，依品項小計重算，受單筆上限）
                         const lwOrig = this.editModal.luckyWheel;
                         if (lwOrig && Number(lwOrig.pct) > 0 && Array.isArray(this.editModal.items)) {
@@ -4735,7 +4749,7 @@
                             await this.startAdminLinePay(id, orderDateKey, confirmBase);
                         } else {
                             await this.clearPrintTaskMirror(id, mirrorOrder);
-                            await this.setPrintTaskMirror(id, `kitchen_edit_${Date.now()}`, mirrorOrder);
+                            await this.setPrintTaskMirror(id, dmDraftTask || `kitchen_edit_${Date.now()}`, mirrorOrder);
                             this.editModal = null;
                         }
                     } catch (err) {

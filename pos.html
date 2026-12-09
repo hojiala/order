@@ -330,8 +330,10 @@
                       'bg-emerald-100 text-emerald-700':order.source==='dinein'&&order.tableType==='voice_kiosk',
                       'bg-purple-100 text-purple-700':order.source==='qrcode',
                       'bg-violet-100 text-violet-700':order.source==='qr_takeout',
-                      'bg-green-500/15 text-green-600':order.source!=='pos'&&order.source!=='dinein'&&order.source!=='qrcode'&&order.source!=='qr_takeout'&&order.source!=='phone_ai'&&order.source!=='pos_local'
-                    }" class="text-xs px-1.5 py-0.5 rounded font-bold flex-shrink-0 keep-orange">{{ order.source==='phone_ai' || order.source==='pos_local' ? "電話" : order.source==='pos' ? "POS" : isLineSourceOrder(order) ? "LINE" : order.source==='qr_takeout' ? "掃碼外帶" : order.source==='qrcode' ? "掃碼內用" : order.source==='dinein' ? (order.tableType==='voice_kiosk' ? (resolveOrderPickupMode(order)==='dinein' ? "🎙️語音內用" : "🎙️語音外帶") : order.tableType==='kiosk' ? "外帶" : "內用") : "線上" }}</span>
+                      'bg-green-500/15 text-green-600':order.source!=='pos'&&order.source!=='dinein'&&order.source!=='qrcode'&&order.source!=='qr_takeout'&&order.source!=='phone_ai'&&order.source!=='pos_local'&&order.source!=='dm_photo'
+                    }" :style="order.source==='dm_photo' ? 'background:#fce7f3;color:#be185d' : ''" class="text-xs px-1.5 py-0.5 rounded font-bold flex-shrink-0 keep-orange">{{ order.source==='phone_ai' || order.source==='pos_local' ? "電話" : order.source==='pos' ? "POS" : isLineSourceOrder(order) ? "LINE" : order.source==='dm_photo' ? (resolveOrderPickupMode(order)==='dinein' ? "📝DM內用" : "📝DM外帶") : order.source==='qr_takeout' ? "掃碼外帶" : order.source==='qrcode' ? "掃碼內用" : order.source==='dinein' ? (order.tableType==='voice_kiosk' ? (resolveOrderPickupMode(order)==='dinein' ? "🎙️語音內用" : "🎙️語音外帶") : order.tableType==='kiosk' ? "外帶" : "內用") : "線上" }}</span>
+                    <!-- dm-photo-pos-20261209：DM 拍照「送進 POS 再改」還沒出過工單 -->
+                    <span v-if="isDmDraftOrder(order)" class="text-xs px-1.5 py-0.5 rounded font-bold flex-shrink-0 bg-red-600 text-white animate-pulse">待出單</span>
                   </div>
                   <div class="flex items-center gap-3 mb-1">
                     <span class="text-xs text-orange-600 font-black bg-orange-50 px-2 py-0.5 rounded">No.{{ fmtNo(order.orderNo) }}</span>
@@ -418,7 +420,7 @@
         <span class="text-xs text-gray-400 font-bold">No.{{ fmtNo(activeMenuOrder && activeMenuOrder.orderNo) }}</span>
       </div>
       <button @click.stop="printOrder(activeMenuOrder);activeMenu=null"
-        class="w-full text-left px-4 py-2.5 hover:bg-orange-50 text-gray-700 border-b border-gray-100 text-sm font-bold">&#128424; 補印工單</button>
+        class="w-full text-left px-4 py-2.5 hover:bg-orange-50 text-gray-700 border-b border-gray-100 text-sm font-bold">&#128424; {{ isDmDraftOrder(activeMenuOrder) ? "DM 出單（不修改）" : "補印工單" }}</button>
       <button @click.stop="printReceipt(activeMenuOrder);activeMenu=null"
         class="w-full text-left px-4 py-2.5 hover:bg-blue-50 text-gray-700 border-b border-gray-100 text-sm font-bold">&#129534; 印收據</button>
       <button v-if="activeMenuOrder && activeMenuOrder.status!=='done' && activeMenuOrder.status!=='cancelled'" @click.stop="cancelOrder(activeMenuOrder);activeMenu=null"
@@ -492,7 +494,7 @@
         </p>
         <p v-if="orderMode!=='pos' && editingOrder" class="text-xs text-gray-400 mt-0.5">
           {{ getDisplayCustomerName(editingOrder) }}
-          &nbsp;｜&nbsp;{{ editingOrder.source==='pos' ? "POS訂單" : editingOrder.source==='qr_takeout' ? "掃碼外帶" : editingOrder.source==='qrcode' ? "掃碼內用" : editingOrder.source==='dinein' ? (editingOrder.tableType==='voice_kiosk' ? "🎙️ 語音點餐" : editingOrder.tableType==='kiosk' ? "自助外帶" : "桌邊內用") : "線上訂單" }}
+          &nbsp;｜&nbsp;{{ editingOrder.source==='pos' ? "POS訂單" : editingOrder.source==='dm_photo' ? (isDmDraftOrder(editingOrder) ? "📝 DM 待出單（存檔才出第一張工單）" : "📝 DM 拍照單") : editingOrder.source==='qr_takeout' ? "掃碼外帶" : editingOrder.source==='qrcode' ? "掃碼內用" : editingOrder.source==='dinein' ? (editingOrder.tableType==='voice_kiosk' ? "🎙️ 語音點餐" : editingOrder.tableType==='kiosk' ? "自助外帶" : "桌邊內用") : "線上訂單" }}
         </p>
       </div>
       <div class="flex gap-2">
@@ -692,7 +694,7 @@
               class="flex-1 py-3 rounded-xl font-black text-sm bg-gray-300 hover:bg-gray-400 text-gray-700 transition active:scale-95">&#8634; 還原狀態</button>
             <button @click="saveOrderEdit()" :disabled="cart.length===0||isSubmitting||editingLinePayPaid"
               class="flex-1 py-3 rounded-xl font-black text-white text-sm disabled:opacity-40 transition active:scale-95"
-              style="background:linear-gradient(135deg,#3b82f6,#6366f1)">{{ isSubmitting ? "儲存中..." : "&#128190; 儲存列印" }}</button>
+              style="background:linear-gradient(135deg,#3b82f6,#6366f1)">{{ isSubmitting ? "儲存中..." : (isDmDraftOrder(editingOrder) ? "&#128424; 存檔並出單" : "&#128190; 儲存列印") }}</button>
           </div>
           <button v-if="editingOrder.status!=='cancelled'" @click="setStatus(editingOrder.id,'cancelled')"
             class="py-3 rounded-xl font-bold text-sm text-red-500 border border-red-200 hover:bg-red-50 transition">&#10005; 取消訂單</button>
@@ -7189,7 +7191,9 @@
                 if(shouldRefund){
                     if(!confirm(`此訂單已完成 LINE Pay 付款 $${latestOrder.total||order.total||0}。\n\n確定取消？\n（點「確定」同時申請 LINE Pay 退款，點「取消」放棄操作）`))return false;
                 }else{
-                    if(!confirm('確定要取消這筆訂單嗎？（將自動列印取消單至廚房）'))return false;
+                    if(!confirm((String((order&&order.source)||'')==='dm_photo'&&/^dm_draft/.test(String((order&&order.print_task)||'')))
+                        ?'確定要取消這筆 DM 單嗎？（還沒出過工單，不會印取消單）'
+                        :'確定要取消這筆訂單嗎？（將自動列印取消單至廚房）'))return false;
                 }
 
                 var orderBase='orders/'+s.resolveOrderDateKey(latestOrder)+'/'+order.id;
@@ -7251,6 +7255,13 @@
                 if(shouldRefund){ await new Promise(function(r){setTimeout(r,500);}); }
                 latestOrder.status='cancelled';
                 var cancelTask=refundPrintTask||('cancel_'+Date.now());
+                // dm-photo-pos-20261209：DM「送進 POS 再改」還沒出過工單就取消 → 廚房沒收過這張，不印取消單
+                if(!refundPrintTask&&String((order&&order.source)||'')==='dm_photo'&&/^dm_draft/.test(String((order&&order.print_task)||''))){
+                    set(taskRef,cancelTask).catch(function(e){console.warn('取消單 Firebase 任務標記失敗:',e&&e.message?e.message:e);});
+                    s.toast('❌ 訂單已取消（DM 單還沒出過工單，不印取消單）');
+                    if(s.editingOrder&&s.editingOrder.id===order.id)s.exitOnline();
+                    return true;
+                }
                 if(!refundPrintTask){
                     set(taskRef,cancelTask).catch(function(e){console.warn('取消單 Firebase 任務標記失敗:',e&&e.message?e.message:e);});
                     // ★ LINE Pay 後端未直接送印時才由 POS 補送，避免取消單印兩次
@@ -9380,6 +9391,31 @@
                     s.writeToPrintQueue(id,task,order);
                 });
             },
+            // dm-photo-pos-20261209：DM 拍照「送進 POS 再改（先不出單）」的單：print_task 是 dm_draft_…＝還沒出過工單
+            isDmDraftOrder:function(order){
+                return !!order&&String(order.source||'')==='dm_photo'&&/^dm_draft/.test(String(order.print_task||''));
+            },
+            // dm-photo-pos-20261209：不用改就直接出單（＋ 選單「DM 出單」）：印第一張一般工單，print_task 換成 kitchen_… 一起存進 PocketBase
+            issueDmDraftTicket:async function(order){
+                var s=this;
+                if(!order||!order.id)return {ok:false};
+                var key='dmissue_'+order.id;
+                if(s[key])return {ok:false,skipped:true,reason:'busy'};
+                s[key]=true;
+                try{
+                    var task='kitchen_'+Date.now();
+                    // 帶付款欄位＝走 PocketBase（之後 PB 鏡射回 Firebase 不會把「待出單」蓋回來）；PB 失敗才只寫 Firebase
+                    await s.updateOrderMirror(order.id,{print_task:task,paymentMethod:order.paymentMethod||'store',paymentStatus:order.paymentStatus||'pending'},order);
+                    var result=await s.writeToPrintQueue(order.id,task,Object.assign({},order,{print_task:task}));
+                    s.toast(result&&result.ok!==false?'🖨️ DM 單出單中...':'❌ 出單失敗');
+                    return result;
+                }catch(e){
+                    alert('DM 單出單失敗：'+(e&&e.message?e.message:e));
+                    return {ok:false,error:e};
+                }finally{
+                    delete s[key];
+                }
+            },
             triggerPrintForOrder:async function(order){
                 var s=this;
                 if(!order||!order.id)return;
@@ -9544,6 +9580,18 @@
                         var editTask='kitchen_edit_'+Date.now();
                         var printItems=upd.items||[];
                         var printTotal=printItems.reduce(function(sum,item){return sum+lineTotalOfPrintItem(item);},0);
+                        if(dmDraftTask){
+                            // dm-photo-pos-20261209：DM 待出單 → 第一次出單：一般工單（DM外帶／DM內用），不加「修改後完整單」、來源保留 DM
+                            var dmOrder=Object.assign({},targetOrder,upd,{
+                                id:id,
+                                items:printItems,
+                                total:(upd.luckyWheel&&Number(upd.luckyWheel.discount)>0)?upd.total:(printTotal||upd.total),
+                                print_task:dmDraftTask
+                            });
+                            if(pickupDateMove&&dateKeyAfterSave===pickupDateMove.toDateKey)dmOrder._sourceDateKey=dateKeyAfterSave;
+                            s.writeToPrintQueue(id,dmDraftTask,dmOrder);
+                            return dmDraftTask;
+                        }
                         var printOrder=Object.assign({},targetOrder,upd,{
                             id:id,
                             items:printItems,
@@ -9587,6 +9635,14 @@
                     // ★ paid-no-reprint-20260927：已出過廚房工單（平板/線上/POS 未付款單）事後改 LINE Pay，
                     //   付款成功後不重印；內容有改才在「儲存列印」當下先印一張「修改後完整單」。
                     var kitchenTicketIssued=s.hasIssuedKitchenTicket(targetOrder);
+                    // dm-photo-pos-20261209：DM 拍照「送進 POS 再改」的單（print_task=dm_draft_…）還沒出過工單：
+                    //   未付款／現金／LINE Pay 已付清 → 這次存檔＝第一次出單（一般工單），print_task 換成 kitchen_… 一起存；
+                    //   LINE Pay 待付款（💚／📲）→ 照原本流程，付款成功後才印
+                    var dmDraftTask='';
+                    if(/^dm_draft/.test(String((targetOrder&&targetOrder.print_task)||''))&&!s.isPhoneCommandOrder(targetOrder)){
+                        var dmPrintsNow=(realPm==='linepay_offline')?false:(realPm==='linepay')?(oldPm==='linepay'&&!!oldPaid):true;
+                        if(dmPrintsNow){dmDraftTask='kitchen_'+Date.now();upd.print_task=dmDraftTask;}
+                    }
                     var kitchenContentChanged=!s.editKitchenSig||s.editKitchenSignature()!==s.editKitchenSig;
                     if(s.isPhoneCommandOrder(targetOrder)){
                         var phonePayment=s.buildPhoneCommandPayment(realPm,oldPm,oldPaid);
@@ -9947,6 +10003,11 @@
                 }
                 var blocked=await s.reprintBlockReason(order,silent);
                 if(blocked)return {ok:false,skipped:true,reason:blocked};
+                // dm-photo-pos-20261209：DM 拍照「送進 POS 再改」還沒出過工單 → 這裡是第一次出單（不是補印）；批次補印先略過
+                if(/^dm_draft/.test(String((order&&order.print_task)||''))){
+                    if(silent)return {ok:false,skipped:true,reason:'dm_draft'};
+                    return s.issueDmDraftTicket(order);
+                }
                 var result=await s.writeToPrintQueue(order.id,"kitchen_reprint_"+Date.now(),order);
                 if(!silent)s.toast(result&&result.ok!==false?"🖨️ 補印工單中...":"❌ 補印工單失敗");
                 return result;
