@@ -20,6 +20,7 @@
   <script src="./order-batch-tools.20260809_002.js?v=20260902_001"></script>
   <script src="./print-jobs-alert.20260928_001.js"></script>
   <script src="./order-audio.20261209_001.js"></script><!-- order-audio-20261126：聽電話點餐／語音點餐的錄音；kiosk-voice-phonequiet-20261209：語音點餐中先暫停 -->
+  <script src="./pos-voice-parse.20261212_001.js"></script><!-- pos-voice-heard-20261212：麥克風點餐照聽到的原句對菜單（簡稱、別名、錯字表、發音、快速單） -->
   <style>
     [v-cloak]{display:none}*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
     body{font-family:"Helvetica Neue",Arial,"PingFang TC","Microsoft JhengHei",sans-serif;overscroll-behavior:none}
@@ -530,7 +531,7 @@
         </div>
         <div v-if="p.candidates.length" class="flex flex-wrap gap-1.5 mt-1">
           <button v-for="c in p.candidates" :key="c.name" @click="voicePickPending(pi,c.name)"
-            class="rounded-full border border-amber-300 bg-white px-2.5 py-1 font-bold text-amber-900 active:scale-95 transition">{{ c.name }} <span class="text-amber-600">{{ '$'+c.price }}</span></button>
+            class="rounded-full border border-amber-300 bg-white px-2.5 py-1 font-bold text-amber-900 active:scale-95 transition">{{ c.name }} <span v-if="c.price!==null&&c.price!==undefined" class="text-amber-600">{{ '$'+c.price }}</span></button>
         </div>
       </div>
     </div>
@@ -1181,6 +1182,9 @@
     const POS_VOICE_WS_URL='wss://api.x.ai/v1/realtime';
     const POS_VOICE_WORKLET_URL='./kiosk-mic-worklet.20261029_001.js';
     const POS_VOICE_IDLE_MS=30000,POS_VOICE_MAX_MS=6*60*1000;
+    // ★ pos-voice-heard-20261212：餐點照 xAI 轉文字的原句加（pos-voice-parse.20261212_001.js）；轉文字最多等 2.5 秒；
+    //   「加起司」「三個」「再一個」「不要了」只動 20 秒內語音剛加、店員還沒改過的那一行
+    const POS_VOICE_PAGE='pos-voice-heard-20261212',POS_VOICE_TX_WAIT_MS=2500,POS_VOICE_LINE_MS=20000;
     const POS_VOICE_ADD_TOOL={type:'function',name:'add_items',description:'把「這一句」聽到的一或多樣餐點直接加到 POS 目前訂單（之前的句子說過的不要再放）。同一句的所有餐點放在同一次呼叫。',
         parameters:{type:'object',properties:{items:{type:'array',items:{type:'object',properties:{
             name:{type:'string',description:'餐點名稱：用【今日菜單】上的完整正式名稱；不確定就照聽到的原話'},
@@ -1191,7 +1195,8 @@
     const posVoiceRuntime={ws:null,ready:false,collecting:false,pre:[],stream:null,ctx:null,source:null,node:null,sink:null,acc:null,accLen:0,rsPrev:0,rsT:0,
         idleTimer:null,maxTimer:null,connectTimer:null,readyTimer:null,openReject:null,onReady:null,updateAttempt:0,
         seenCalls:new Set(),aliases:[],typos:[],keyterms:[],model:'grok-voice-3.0',turnText:'',turnHadCall:false,pendingSeq:0,
-        items:[],turnSeq:0,respTurn:0,outputsPending:{},history:[],noDelete:false,deleteErrors:0,lastDeleteAt:0};   // pos-voice-xai2-20261122：每句處理完就從 xAI 對話刪掉
+        items:[],turnSeq:0,respTurn:0,outputsPending:{},history:[],noDelete:false,deleteErrors:0,lastDeleteAt:0,
+        parser:null,turns:{},itemTurn:{},lines:[]};   // pos-voice-heard-20261212：原句解析器、每一句的轉文字／工具、語音加的那幾行   // pos-voice-xai2-20261122：每句處理完就從 xAI 對話刪掉
     // pos-voice-xai2-20261122：grok-transcribe 偶爾給簡體字 → 轉成繁體再對菜單（和店內語音點餐平板同一份對照表）
     var posVoiceS2T = {"并":"並","干":"乾","亚":"亞","个":"個","内":"內","两":"兩","汇":"匯","问":"問","单":"單","吗":"嗎","国":"國","图":"圖","坚":"堅","块":"塊","对":"對","层":"層","岛":"島","帐":"帳","带":"帶","帮":"幫","卷":"捲","换":"換","择":"擇","会":"會","条":"條","乐":"樂","样":"樣","柠":"檸","柜":"櫃","欧":"歐","欢":"歡","气":"氣","没":"沒","汤":"湯","温":"溫","汉":"漢","浆":"漿","浓":"濃","湾":"灣","为":"為","乌":"烏","无":"無","烟":"煙","热":"熱","烧":"燒","熏":"燻","现":"現","产":"產","发":"發","盘":"盤","确":"確","窑":"窯","约":"約","红":"紅","纽":"紐","结":"結","绞":"絞","丝":"絲","经":"經","总":"總","义":"義","听":"聽","肠":"腸","临":"臨","叶":"葉","卜":"蔔","葱":"蔥","苹":"蘋","兰":"蘭","萝":"蘿","号":"號","虾":"蝦","蜗":"蝸","见":"見","记":"記","认":"認","说":"說","请":"請","谢":"謝","赞":"讚","猪":"豬","贴":"貼","轮":"輪","这":"這","过":"過","选":"選","还":"還","边":"邊","乡":"鄉","腌":"醃","酱":"醬","钙":"鈣","锡":"錫","错":"錯","锅":"鍋","铁":"鐵","阳":"陽","双":"雙","鸡":"雞","颗":"顆","饮":"飲","饼":"餅","体":"體","松":"鬆","鱼":"魚","鲔":"鮪","鲜":"鮮","鸳":"鴛","鸯":"鴦","咸":"鹹","麦":"麥","面":"麵","么":"麼","黄":"黃","点":"點","龙":"龍","来":"來","们":"們","给":"給","别":"別","卖":"賣","买":"買","饭":"飯","馒":"饅","头":"頭","绿":"綠","冻":"凍","续":"續","让":"讓","应":"應","该":"該","题":"題","实":"實","觉":"覺","识":"識","谁":"誰","时":"時","间":"間","钱":"錢","码":"碼","种":"種","类":"類","杂":"雜","贵":"貴","够":"夠","爱":"愛","东":"東","机":"機","车":"車","门":"門","开":"開","关":"關","话":"話","语":"語","写":"寫","细":"細","长":"長","宽":"寬","几":"幾","饿":"餓","减":"減","满":"滿","刚":"剛"};
     // kiosk-voice-heard-20261110：OpenCC 簡轉繁一對一的字（上面手寫的優先；一對多的字如 里／面／后 不自動轉）
@@ -7728,8 +7733,9 @@
                 if(rt.noDelete)return;
                 var run=function(){
                     if(!rt.ws||!rt.ready||rt.noDelete)return;
-                    var waiting=Object.keys(rt.outputsPending).some(function(k){return rt.outputsPending[k].turn<=turn;});
-                    if(waiting&&Date.now()-started<2500){setTimeout(run,150);return;}   // 等工具結果送進對話，再一起刪
+                    var waiting=Object.keys(rt.outputsPending).some(function(k){return rt.outputsPending[k].turn<=turn;})||
+                        Object.keys(rt.turns||{}).some(function(k){var tn=rt.turns[k];return tn&&tn.id<=turn&&!tn.done;});   // pos-voice-heard-20261212：轉文字還沒好也先別刪
+                    if(waiting&&Date.now()-started<POS_VOICE_TX_WAIT_MS+1000){setTimeout(run,150);return;}   // 等工具結果送進對話、轉文字好了，再一起刪
                     var keep=[],ids=[];
                     rt.items.forEach(function(it){if(it.turn<=turn)ids.push(it.id);else keep.push(it);});
                     rt.items=keep;
@@ -7742,21 +7748,234 @@
             voicePushPending:function(m){
                 var detail=[].concat(m.selections||[]).concat(m.note?[m.note]:[]).join('、');
                 posVoiceRuntime.pendingSeq++;
-                this.voicePending.push({key:'vp'+posVoiceRuntime.pendingSeq,heard:m.heard,quantity:m.quantity||1,selections:m.selections||[],note:m.note||'',detail:detail,candidates:m.candidates||[],noise:!!m.noise});
+                var p={key:'vp'+posVoiceRuntime.pendingSeq,heard:m.heard,quantity:m.quantity||1,selections:m.selections||[],note:m.note||'',detail:detail,candidates:m.candidates||[],noise:!!m.noise,why:m.why||''};
+                this.voicePending.push(p);
                 if(this.voicePending.length>5)this.voicePending.splice(0,this.voicePending.length-5);
+                return p;
             },
             voicePickPending:function(idx,name){
                 var p=this.voicePending[idx];
                 if(!p)return;
                 if(this.orderMode!=='pos'){this.toast('⚠ 請先回到現場點餐');return;}
+                var c=(p.candidates||[]).filter(function(x){return x&&x.name===name;})[0];
+                if(c&&c.preset&&c.template){   // ★ pos-voice-heard-20261212：快速單有好幾份 → 店員點一份
+                    var msg=this.voiceApplyPreset(c.preset,c.template);
+                    this.voicePending.splice(idx,1);
+                    if(msg)this.voiceStatus=msg;
+                    return;
+                }
                 var saved=this.voiceSaveDetailState(),r;
-                try{r=this.voiceAddMenuItem({name:name,quantity:p.quantity,note:p.note,selections:p.selections});}
+                try{r=this.voiceAddLine({name:name,quantity:p.quantity,note:p.note,selections:p.selections},p.heard);}
                 catch(error){r={success:false,error:error&&error.message?error.message:String(error)};}
                 finally{this.voiceRestoreDetailState(saved);}
                 if(r&&r.success){this.voicePending.splice(idx,1);this.voiceStatus='✅ 已加入 '+r.name+(r.quantity>1?' ×'+r.quantity:'');}
                 else this.toast('⚠ '+(r&&r.error||'加入失敗'));
             },
             voiceDismissPending:function(idx){this.voicePending.splice(idx,1);},
+            // ★ pos-voice-heard-20261212：照「聽到的原句」加餐點（和店內語音點餐平板 12/11 原句優先 同一個想法）
+            //   以前 xAI 點餐員自己寫餐點名稱（常寫錯：原句「香雞蝸牛堡」它寫「香鵬耀牛堡」），POS 照它寫的對菜單 → 對不到。
+            //   現在：xAI 轉文字（grok-transcribe）好了 → pos-voice-parse 拆成一樣一樣 → 和店員手點一樣加進目前訂單。
+            //   xAI 點餐員的 add_items 只當參考：原句對不到時看它寫的像不像；原句完全沒有（轉文字失敗）才照它寫的加。
+            voiceSetupParser:function(token){
+                var rt=posVoiceRuntime;
+                rt.parser=null;
+                if(!window.PosVoiceParse||typeof window.PosVoiceParse.create!=='function'){console.warn('[pos-voice] pos-voice-parse 沒載入，改用 xAI 點餐員寫的名稱');return null;}
+                try{
+                    var p=window.PosVoiceParse.create();
+                    p.setMenu(this.menu||[]);
+                    p.setTypos(token&&token.typos||{});
+                    p.setAliases(this.settings&&this.settings.menu_alias||[],token&&token.aliases||{});
+                    p.setPresets(this.activeStaffPresets||[]);
+                    rt.parser=p;
+                    setTimeout(function(){try{console.info('[pos-voice] '+POS_VOICE_PAGE+' 原句解析',p.stats());}catch(_){}},0);   // 建索引放到連線的空檔
+                }catch(error){console.warn('[pos-voice] parser',error);rt.parser=null;}
+                return rt.parser;
+            },
+            voiceTurn:function(id){
+                var rt=posVoiceRuntime;
+                id=id||rt.turnSeq||0;
+                if(!rt.turns[id])rt.turns[id]={id:id,text:'',final:false,failed:false,tools:[],done:false,picks:[],timer:null,at:Date.now()};
+                return rt.turns[id];
+            },
+            voiceTurnOf:function(itemId){
+                var rt=posVoiceRuntime;
+                return this.voiceTurn(itemId&&rt.itemTurn[itemId]?rt.itemTurn[itemId]:rt.turnSeq);
+            },
+            // 轉文字一直沒好（或 xAI 沒給）：等 POS_VOICE_TX_WAIT_MS 就照現有的處理
+            voiceArmTurnTimer:function(turn){
+                var s=this;
+                if(!turn||turn.done||turn.timer)return;
+                turn.timer=setTimeout(function(){
+                    turn.timer=null;
+                    if(turn.done||!s.voiceActive)return;
+                    turn.failed=true;
+                    s.voiceProcessTurn(turn);
+                },POS_VOICE_TX_WAIT_MS);
+            },
+            voiceProcessTurn:function(turn){
+                var rt=posVoiceRuntime;
+                if(!turn||turn.done||(!turn.final&&!turn.failed))return;
+                if(!rt.parser&&!turn.tools.length&&!turn.failed){this.voiceArmTurnTimer(turn);return;}   // 解析器沒載入：等 xAI 點餐員寫的
+                turn.done=true;clearTimeout(turn.timer);turn.timer=null;
+                if(this.orderMode!=='pos'){this.stopVoiceOrdering('語音點餐已停止（正在修改訂單）');return;}
+                var text=String(turn.text||'').trim();
+                if(!text||!rt.parser){
+                    if(turn.tools.length){this.voiceToolFallback(turn);return;}
+                    if(!rt.parser&&text)this.voiceStatus='⚠️ 原句解析沒載入，請重新整理 POS';
+                    else if(this.voiceStatus==='辨識餐點中…')this.voiceStatus='🎤 沒聽到餐點，請再說一次';
+                    return;
+                }
+                var last=this.voiceLastLine(),res;
+                try{res=rt.parser.parse(text,{last:last?last.args.name:''});}
+                catch(error){console.warn('[pos-voice] parse',error);res={actions:[],ignored:[text]};}
+                this.voiceApply(res,turn);
+            },
+            // 解析結果 → 目前訂單（加、候選、快速單、拿掉、再一份、改上一道）
+            voiceApply:function(res,turn){
+                var s=this,msgs=[],added=[],picks=0,hints=[],acts=(res&&res.actions)||[];
+                var noise=this.voiceKeytermNoise(turn.text);
+                var saved=this.voiceSaveDetailState();
+                var priceOf=function(a){return Number(a&&a.item&&a.item.price||0);};
+                try{
+                    acts.forEach(function(a){
+                        if(a.type==='add'){
+                            if(noise&&(noise.indexOf(s.normalizeMenuNameForMatch(a.heard))!==-1||noise.indexOf(s.voiceShortName(a.name))!==-1)){
+                                turn.picks.push(s.voicePushPending({heard:a.heard,quantity:a.qty,selections:a.selections,note:a.note,candidates:[{name:a.name,price:priceOf(a)}],noise:true}));picks++;return;
+                            }
+                            var r=s.voiceAddLine({name:a.name,quantity:a.qty,selections:a.selections,note:a.note},a.heard);
+                            if(r&&r.success){added.push(r);return;}
+                            turn.picks.push(s.voicePushPending({heard:a.heard,quantity:a.qty,selections:a.selections,note:a.note,candidates:[{name:a.name,price:priceOf(a)}]}));picks++;return;
+                        }
+                        if(a.type==='pick'){turn.picks.push(s.voicePushPending({heard:a.heard,quantity:a.qty,selections:a.selections,note:a.note,candidates:a.candidates||[],why:a.why}));picks++;return;}
+                        if(a.type==='preset'){var pm=s.voiceApplyPreset(a.preset,a.template);if(pm)msgs.push(pm);return;}
+                        if(a.type==='presetPick'){
+                            turn.picks.push(s.voicePushPending({heard:a.heard,quantity:1,why:'preset',candidates:(a.templates||[]).map(function(t){return {name:String(a.preset.buttonLabel||'')+'－'+String(t&&t.label||''),price:null,preset:a.preset,template:t};})}));picks++;return;
+                        }
+                        if(a.type==='remove'){msgs.push(s.voiceRemoveLine(a));return;}
+                        if(a.type==='soldout'){msgs.push('⚠️ '+a.name+' 今天已下架');return;}
+                        if(a.type==='again'){msgs.push(s.voiceAgain(a.qty));return;}
+                        if(a.type==='modify'){msgs.push(s.voiceModifyLast(a));return;}
+                        if(a.type==='hint'){hints.push(a.message);return;}
+                    });
+                }finally{this.voiceRestoreDetailState(saved);}
+                var label=function(r){return r.name+(r.quantity>1?' ×'+r.quantity:'');};
+                var parts=[];
+                if(added.length)parts.push('✅ 已加入 '+added.map(label).join('、'));
+                msgs.filter(Boolean).forEach(function(m){parts.push(m);});
+                if(picks)parts.push((added.length||msgs.length?'':'⚠️ ')+picks+' 樣對不到唯一一道，請在上方點選');
+                if(!parts.length&&hints.length)parts.push(hints[0]);   // 只叫了快速單的名字（打招呼）：提醒怎麼說
+                if(parts.length)this.voiceStatus=parts.join('；');
+                else this.voiceStatus='🎤 沒聽到餐點'+(res&&res.ignored&&res.ignored.length?'（聽到「'+String(res.ignored.join(' ')).slice(0,20)+'」）':'')+'，請再說一次';
+                if(turn.tools.length&&turn.picks.length)this.voiceToolHints(turn);
+            },
+            // 照店員手點的方式加一行，記下是語音加的（「再一份」「加起司」「不要了」只動語音剛加的）
+            voiceAddLine:function(args,heard){
+                var rt=posVoiceRuntime,before=this.cart.length,r;
+                try{r=this.voiceAddMenuItem(args);}
+                catch(error){r={success:false,error:error&&error.message?error.message:String(error)};}
+                if(r&&r.success&&this.cart.length>before){
+                    rt.lines.push({line:this.cart[this.cart.length-1],args:{name:r.name,quantity:Number(r.quantity)||1,selections:(args.selections||[]).slice(),note:String(args.note||'')},heard:String(heard||''),at:Date.now()});
+                    if(rt.lines.length>40)rt.lines.splice(0,rt.lines.length-40);
+                }
+                return r;
+            },
+            voiceLastLine:function(){   // 最近一行語音加的，還在目前訂單上（店員沒改過）、而且是 POS_VOICE_LINE_MS 內
+                var rt=posVoiceRuntime,cart=this.cart||[];
+                for(var i=rt.lines.length-1;i>=0;i--){
+                    var l=rt.lines[i];
+                    if(Date.now()-l.at>POS_VOICE_LINE_MS)return null;
+                    if(!l.preset&&cart.indexOf(l.line)!==-1)return l;
+                }
+                return null;
+            },
+            voiceRemoveLine:function(a){   // 「不要巧克力吐司」「火腿蛋餅不要了」：拿掉語音剛加的那一行（店員手點的不動）
+                var rt=posVoiceRuntime,cart=this.cart||[],names=[a.name].concat(a.family||[]).filter(Boolean),preset=a.preset||null;
+                if(preset){   // 「我不要阿姨的訂單了」：語音加的那份快速單整份拿掉
+                    var gone=0;
+                    for(var k=rt.lines.length-1;k>=0;k--){var pl=rt.lines[k],pi=cart.indexOf(pl.line);if(pl.preset===preset&&pi>=0){cart.splice(pi,1);rt.lines.splice(k,1);gone++;}}
+                    return gone?'🗑️ 已拿掉 '+preset.buttonLabel+' 的快速單（'+gone+' 項）':'「'+preset.buttonLabel+'」的快速單不是語音剛加的，要刪請在畫面上按';
+                }
+                for(var i=rt.lines.length-1;i>=0;i--){
+                    var l=rt.lines[i],idx=cart.indexOf(l.line);
+                    if(idx<0)continue;
+                    if(preset?l.preset!==preset:names.indexOf(l.args.name)===-1)continue;
+                    cart.splice(idx,1);rt.lines.splice(i,1);
+                    return '🗑️ 已拿掉 '+l.args.name;
+                }
+                return '「'+(a.name||String(a.heard||'').slice(0,12))+'」不是語音剛加的，要刪請在畫面上按';
+            },
+            voiceAgain:function(qty){   // 「再一個」：上一道語音加的照樣再加一份
+                var last=this.voiceLastLine();
+                if(!last)return '聽到「再一個」，但不知道是哪一道，請說餐點名稱';
+                var r=this.voiceAddLine(Object.assign({},last.args,{quantity:Math.max(1,Number(qty)||1)}),'再一個');
+                return r&&r.success?'✅ 再加 '+r.name+(r.quantity>1?' ×'+r.quantity:''):'⚠️ '+(r&&r.error||'加入失敗');
+            },
+            voiceModifyLast:function(a){   // 「加起司」「三個」「單點」接在上一道語音加的後面（中間停一下被切成兩句）
+                var rt=posVoiceRuntime,last=this.voiceLastLine();
+                if(!last)return '聽到「'+String(a.heard||'').slice(0,12)+'」，請連餐點名稱一起說';
+                var args=Object.assign({},last.args,{selections:last.args.selections.slice()});
+                (a.selections||[]).forEach(function(x){if(args.selections.indexOf(x)<0)args.selections.push(x);});
+                if(a.note)args.note=[args.note,a.note].filter(Boolean).join('、');
+                if(a.qty)args.quantity=a.qty;
+                if((a.kind||a.variant)&&rt.parser){
+                    var sib=rt.parser.parse(last.args.name.replace(/^單點-/,'').replace(/[（(][^）)]*[）)]/g,'').replace(/(套餐|單點)$/,'')+(a.kind||'')+(a.variant||'')).actions.filter(function(x){return x.type==='add';})[0];
+                    if(sib)args.name=sib.name;
+                }
+                var cart=this.cart||[],idx=cart.indexOf(last.line);
+                if(idx<0)return '';
+                var keep=cart[idx];
+                cart.splice(idx,1);
+                var r=this.voiceAddLine(args,a.heard);
+                if(!(r&&r.success)){cart.splice(idx,0,keep);return '⚠️ '+(r&&r.error||'改不了，請在畫面上改');}
+                var li=rt.lines.indexOf(last);if(li>=0)rt.lines.splice(li,1);
+                var moved=cart.pop();cart.splice(idx,0,moved);   // 放回原本的位置
+                return '✏️ 已改 '+r.name+(r.quantity>1?' ×'+r.quantity:'')+((a.selections||[]).length?'（'+a.selections.join('、')+'）':'');
+            },
+            voiceApplyPreset:function(preset,template){   // ⭐ 常客快速單：和店員按常客按鈕一樣（目前訂單有餐點就接在後面）
+                if(!preset||!template)return '';
+                var rt=posVoiceRuntime,hadCart=(this.cart||[]).length>0,before=hadCart?this.cart.length:0;
+                this.applyStaffPresetTemplate(preset,template,hadCart?'append':'replace');
+                var cart=this.cart||[];
+                if(cart.length<=before&&hadCart)return '⚠️ 快速單「'+preset.buttonLabel+'」沒有加上去';
+                cart.slice(before).forEach(function(line){rt.lines.push({line:line,args:{name:line.name,quantity:Number(line.qty)||1,selections:[],note:''},preset:preset,at:Date.now()});});
+                return '⭐ 已加入 '+preset.buttonLabel+'－'+template.label;
+            },
+            // 轉文字沒有（失敗、逾時）：照 xAI 點餐員寫的加（舊做法；對不到的照樣列候選）
+            voiceToolFallback:function(turn){
+                var list=[];
+                turn.tools.forEach(function(t){list=list.concat(t);});
+                if(!list.length)return;
+                console.info('[pos-voice] 這一句沒有轉文字，照 xAI 點餐員寫的：',list.map(function(x){return x&&x.name;}));
+                this.voiceAddItems(list);
+            },
+            // 原句對不到的那幾樣：xAI 點餐員寫的名稱如果是菜單上的一道、而且和原句發音像 → 照它的（例如原句聽成怪字）
+            voiceToolHints:function(turn){
+                var s=this,rt=posVoiceRuntime;
+                if(!rt.parser||!turn.tools.length||!turn.picks.length)return;
+                var tools=[];turn.tools.forEach(function(t){tools=tools.concat(t);});
+                var looks=tools.map(function(t){return rt.parser.lookup(posVoiceToTrad(String(t&&t.name||'')));}).filter(Boolean);
+                if(!looks.length)return;
+                turn.picks.slice().forEach(function(p){
+                    if(!p||p.why!=='unknown'||s.voicePending.indexOf(p)<0)return;
+                    var hit=looks.filter(function(l){return rt.parser.soundScore(p.heard,l.name.replace(/^單點-/,'').replace(/^\d+號/,'').replace(/(套餐|單點)$/,''))>=0.6||(p.candidates||[]).some(function(c){return c.name===l.name;});})[0];
+                    if(!hit)return;
+                    var saved=s.voiceSaveDetailState(),r;
+                    try{r=s.voiceAddLine({name:hit.name,quantity:p.quantity,selections:p.selections,note:p.note},p.heard);}
+                    finally{s.voiceRestoreDetailState(saved);}
+                    if(r&&r.success){
+                        var i=s.voicePending.indexOf(p);if(i>=0)s.voicePending.splice(i,1);
+                        s.voiceStatus='✅ 已加入 '+r.name+(r.quantity>1?' ×'+r.quantity:'')+'（原句「'+p.heard+'」，xAI 聽成「'+hit.name+'」）';
+                    }
+                });
+            },
+            voiceLoadPresets:function(){   // ⭐ 常客快速單（和 POS「⭐ 常客」同一份）：最多等 3 秒，有舊的先用、背景更新
+                var s=this,done=function(){if(posVoiceRuntime.parser)posVoiceRuntime.parser.setPresets(s.activeStaffPresets||[]);return s.activeStaffPresets||[];};
+                var job;
+                try{job=Promise.resolve(s.loadStaffPresets()).then(done);}catch(error){console.warn('[pos-voice] presets',error);job=Promise.resolve([]);}
+                job=job.catch(function(){return [];});
+                if((s.staffPresets||[]).length)return Promise.resolve(s.activeStaffPresets||[]);
+                return Promise.race([job,new Promise(function(r){setTimeout(function(){r([]);},3000);})]);
+            },
             // add_items：每一樣直接加到目前訂單；對不到的放到「候選」列讓店員點
             voiceAddItems:function(list){
                 var s=this,rt=posVoiceRuntime,added=[],missed=[],repeats=[],turn=rt.turnSeq,history=rt.history.slice();
@@ -7805,44 +8024,22 @@
                 };
             },
             voiceHandleToolCall:function(name,callId,rawArgs){
-                var s=this,rt=posVoiceRuntime;
+                // ★ pos-voice-heard-20261212：xAI 點餐員的 add_items 只記下來當參考，餐點照原句加（見 voiceProcessTurn）
+                var rt=posVoiceRuntime;
                 if(!callId||rt.seenCalls.has(callId))return;
                 rt.seenCalls.add(callId);
                 rt.turnHadCall=true;
-                var turn=rt.turnSeq,started=Date.now();
-                rt.outputsPending[callId]={turn:turn};
-                var run=function(){
-                    var args={},result=null;
-                    try{args=JSON.parse(rawArgs||'{}')||{};}
-                    catch(_){result={success:false,error:'工具參數格式錯誤'};}
-                    if(!result){
-                        try{
-                            if(name==='add_items')result=s.voiceAddItems(Array.isArray(args.items)?args.items:[]);
-                            else if(name==='add_pos_item')result=s.voiceAddItems([args]);
-                            else result={success:false,error:'不支援的工具'};
-                        }catch(error){
-                            console.warn('[pos-voice] add_items 失敗',error);
-                            result={success:false,error:error&&error.message?error.message:String(error)};
-                            s.voiceStatus='⚠️ '+result.error;
-                        }
-                    }
-                    // 只回結果給 xAI，不送 response.create：xAI 不會因此再說話
-                    s.voiceSend({type:'conversation.item.create',item:{type:'function_call_output',call_id:callId,output:JSON.stringify(result)}});
-                };
-                // 之前說過的餐點又出現、這句的轉文字還沒到：最多等 1.2 秒轉文字，才分得出是「再一份」還是 xAI 重送
-                var needText=function(){
-                    if(rt.turnText||rt.turnSeq!==turn||!rt.history.length)return false;
-                    var items=[];
-                    try{var a=JSON.parse(rawArgs||'{}')||{};items=Array.isArray(a.items)?a.items:[a];}catch(_){return false;}
-                    return items.some(function(it){
-                        var k=s.normalizeMenuNameForMatch(posVoiceToTrad(it&&it.name||''));
-                        return k&&rt.history.some(function(h){return h.turn<turn&&h.key===k;});
-                    });
-                };
-                if(needText()){
-                    var wait=function(){if(rt.turnText||rt.turnSeq!==turn||Date.now()-started>1200)run();else setTimeout(wait,100);};
-                    setTimeout(wait,100);
-                }else run();
+                var turn=this.voiceTurn(rt.respTurn||rt.turnSeq),args={},items=[];
+                rt.outputsPending[callId]={turn:turn.id};
+                try{args=JSON.parse(rawArgs||'{}')||{};}catch(_){args={};}
+                if(name==='add_items')items=Array.isArray(args.items)?args.items:[];
+                else if(name==='add_pos_item')items=[args];
+                items=items.filter(function(x){return x&&typeof x==='object'&&String(x.name||'').trim();}).slice(0,30);
+                if(items.length)turn.tools.push(items);
+                // 只回結果給 xAI，不送 response.create：xAI 不會因此再說話
+                this.voiceSend({type:'conversation.item.create',item:{type:'function_call_output',call_id:callId,output:JSON.stringify({success:true,message:'POS 已照客人原句處理。不要回覆、不要說話、不要問問題；下一句只放新說的餐點。'})}});
+                if(turn.done){if(turn.picks.length)this.voiceToolHints(turn);}
+                else if(items.length){if(!rt.parser&&turn.final)this.voiceProcessTurn(turn);else this.voiceArmTurnTimer(turn);}
             },
             voiceArmIdleTimer:function(){
                 clearTimeout(posVoiceRuntime.idleTimer);
@@ -7855,7 +8052,7 @@
                 var t=event.type,rt=posVoiceRuntime;
                 if(t==='session.updated'){this.voiceOnReady();return;}
                 if(t==='conversation.item.added'){this.voiceTrackItem(event.item&&event.item.id,event.item);return;}
-                if(t==='input_audio_buffer.committed'){this.voiceTrackItem(event.item_id);return;}
+                if(t==='input_audio_buffer.committed'){if(event.item_id)rt.itemTurn[event.item_id]=rt.turnSeq;this.voiceTrackItem(event.item_id);return;}
                 if(t==='conversation.item.deleted'){rt.items=rt.items.filter(function(x){return x.id!==event.item_id;});return;}
                 if(t==='response.created'){rt.respTurn=rt.turnSeq;return;}
                 if(t==='response.function_call_arguments.done'){this.voiceHandleToolCall(event.name,event.call_id,event.arguments);return;}
@@ -7863,24 +8060,40 @@
                     if(event.item&&event.item.type==='function_call')this.voiceHandleToolCall(event.item.name,event.item.call_id,event.item.arguments);
                     return;
                 }
+                // ★ pos-voice-heard-20261212：轉文字照「哪一句」記（客人很快又開口時，上一句的轉文字晚到也不會亂掉）
                 if(t==='conversation.item.input_audio_transcription.delta'){
-                    rt.turnText=(rt.turnText+posVoiceToTrad(event.delta||'')).slice(-400);
-                    this.voiceTranscript=rt.turnText.slice(-80);return;
+                    var td=this.voiceTurnOf(event.item_id);
+                    if(td.final)return;
+                    td.text=(td.text+posVoiceToTrad(event.delta||'')).slice(-400);
+                    rt.turnText=td.text;this.voiceTranscript=td.text.slice(-80);return;
                 }
-                if(t==='conversation.item.input_audio_transcription.updated'||t==='conversation.item.input_audio_transcription.completed'){
-                    var tx=posVoiceToTrad(event.transcript||event.text||'').trim();
-                    if(tx){rt.turnText=tx.slice(-400);this.voiceTranscript=tx.slice(-80);}
-                    return;
+                if(t==='conversation.item.input_audio_transcription.updated'){
+                    var tu=this.voiceTurnOf(event.item_id),tx=posVoiceToTrad(event.transcript||event.text||'').trim();
+                    if(tu.final||!tx)return;
+                    tu.text=tx.slice(-400);rt.turnText=tu.text;this.voiceTranscript=tx.slice(-80);return;
+                }
+                if(t==='conversation.item.input_audio_transcription.completed'){
+                    var tc=this.voiceTurnOf(event.item_id),fin=posVoiceToTrad(event.transcript||event.text||'').trim();
+                    if(tc.done)return;
+                    if(fin)tc.text=fin.slice(-400);
+                    tc.final=true;rt.turnText=tc.text;this.voiceTranscript=tc.text.slice(-80);
+                    this.voiceProcessTurn(tc);return;
+                }
+                if(t==='conversation.item.input_audio_transcription.failed'){
+                    var tf=this.voiceTurnOf(event.item_id);
+                    tf.failed=true;this.voiceProcessTurn(tf);return;
                 }
                 if(t==='input_audio_buffer.speech_started'){
                     clearTimeout(rt.idleTimer);rt.idleTimer=null;
                     rt.turnSeq++;
+                    this.voiceTurn(rt.turnSeq);
                     rt.turnText='';rt.turnHadCall=false;
                     this.voiceTranscript='';this.voiceStatus='聆聽中…';return;
                 }
-                if(t==='input_audio_buffer.speech_stopped'){this.voiceStatus='辨識餐點中…';this.voiceArmIdleTimer();return;}
+                if(t==='input_audio_buffer.speech_stopped'){this.voiceStatus='辨識餐點中…';this.voiceArmIdleTimer();this.voiceArmTurnTimer(this.voiceTurn(rt.turnSeq));return;}
                 if(t==='response.done'){
-                    if(!rt.turnHadCall&&this.voiceStatus==='辨識餐點中…')this.voiceStatus='🎤 沒聽到餐點，請再說一次';
+                    var tr=rt.turns[rt.respTurn];
+                    if(tr&&!tr.done)this.voiceArmTurnTimer(tr);
                     this.voiceForgetTurn(rt.respTurn);
                     return;
                 }
@@ -7894,7 +8107,7 @@
                 if(/conversation\.item\.delete/i.test(msg)||(rt.lastDeleteAt&&Date.now()-rt.lastDeleteAt<2000&&/item|delete|not.?found|unknown|unsupported|invalid/i.test(msg))){   // 刪對話失敗：不影響點餐，連續失敗就不再刪
                     rt.deleteErrors++;if(rt.deleteErrors>=3)rt.noDelete=true;return;
                 }
-                if(!rt.ready&&rt.updateAttempt<1){rt.updateAttempt++;this.voiceSend(this.voiceSessionUpdate(1));return;}   // 設定不被接受：改用最精簡的設定再送一次
+                if(!rt.ready&&rt.updateAttempt<2){rt.updateAttempt++;this.voiceSend(this.voiceSessionUpdate(rt.updateAttempt));return;}   // 設定不被接受：先拿掉進階設定（留轉文字），再不行用最精簡的
                 this.voiceStatus='⚠️ '+msg.slice(0,120);
             },
             voiceOnReady:function(){
@@ -7948,6 +8161,7 @@
             voiceKeyterms:function(){
                 var s=this,out=[],seen={};
                 var add=function(t){t=String(t||'').trim();if(!t||t.length>50||seen[t]||/^[+＋]?\d+$/.test(t))return;seen[t]=1;out.push(t);};
+                (posVoiceRuntime.parser?posVoiceRuntime.parser.presetNames():[]).slice(0,10).forEach(add);   // pos-voice-heard-20261212：⭐ 常客快速單的名字（阿姨、陳先生…）
                 var active=(this.menu||[]).filter(function(item){return item&&item.active!==false&&item.name;});
                 var names=active.map(function(item){return s.normalizeMenuNameForMatch(item.name);}),hard={};
                 posVoiceRuntime.typos.forEach(function(r){
@@ -7971,7 +8185,7 @@
             },
             voiceInstructions:function(){
                 return [
-                    '你是台灣早餐店 POS 收銀台的「語音點餐辨識員」。店員或客人對著 POS 說餐點，你只負責把聽到的餐點用 add_items 加到 POS 的目前訂單；畫面會直接顯示餐點名稱、價錢、備註，店員自己看、自己改。全程繁體中文。',
+                    '你是台灣早餐店 POS 收銀台的「語音點餐辨識員」。店員或客人對著 POS 說餐點；POS 會照客人說的原句自己對菜單加餐點，你的 add_items 只是給 POS 參考，所以 name 一定要照聽到的原話填，不要改成你猜的名稱。畫面會直接顯示餐點名稱、價錢、備註，店員自己看、自己改。全程繁體中文。',
                     '【最重要】你不跟任何人對話：不打招呼、不確認、不問問題、不回答問題、不念價錢、不說「好的」。聽到餐點就馬上呼叫 add_items，呼叫完不要再說任何話；真的要輸出時只輸出「。」。',
                     '0. 每一句話都是新的：add_items 只放「這一句」說到的餐點。前面說過的餐點已經加好了，絕對不要再放一次；上一句沒加成功的也不要重送，店員會自己點。',
                     '1. 一句話裡的所有餐點放在同一次 add_items，一樣一格；同一樣有數量就填 quantity（一、兩、三…換成數字），不要拆成好幾格。',
@@ -7998,6 +8212,8 @@
                 if(!level){   // xAI 進階設定：不被接受時 voiceOnServerError 會拿掉再送一次
                     session.reasoning={effort:'none'};
                     session.audio.input.transcription={model:'grok-transcribe',language_hint:'zh',keyterms:posVoiceRuntime.keyterms};
+                }else if(level===1){   // pos-voice-heard-20261212：第一次被拒 → 拿掉 reasoning、辨識詞，轉文字留著（餐點照轉文字加）
+                    session.audio.input.transcription={model:'grok-transcribe',language_hint:'zh'};
                 }
                 return {type:'session.update',session:session};
             },
@@ -8072,6 +8288,7 @@
                 this.voiceConnecting=true;this.voiceStatus='正在開啟麥克風…';this.voiceTranscript='';
                 rt.ready=false;rt.collecting=true;rt.pre=[];rt.seenCalls=new Set();rt.updateAttempt=0;rt.turnText='';rt.turnHadCall=false;
                 rt.items=[];rt.turnSeq=0;rt.respTurn=0;rt.outputsPending={};rt.history=[];rt.noDelete=false;rt.deleteErrors=0;rt.lastDeleteAt=0;
+                rt.turns={};rt.itemTurn={};rt.lines=[];rt.parser=null;   // pos-voice-heard-20261212
                 try{
                     if(!window.isSecureContext)throw new Error('iPad 麥克風需要以 HTTPS 開啟 POS');
                     if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('此瀏覽器不支援麥克風語音點餐');
@@ -8083,7 +8300,8 @@
                     try{rt.ctx.resume();}catch(_){}
                     var initPromise=Promise.all([
                         this.voiceFetchToken(),
-                        this.loadSettingsPrimary({timeoutMs:3500,forceFresh:true,ignoreCooldown:true}).catch(function(error){console.warn('[pos-voice] settings',error);return null;})
+                        this.loadSettingsPrimary({timeoutMs:3500,forceFresh:true,ignoreCooldown:true}).catch(function(error){console.warn('[pos-voice] settings',error);return null;}),
+                        this.voiceLoadPresets()   // pos-voice-heard-20261212：說「阿姨餐」就加阿姨的快速單
                     ]);
                     initPromise.catch(function(){});
                     await this.voiceStartMic();   // 麥克風先開（聲音先存著），同時向 Pi 拿 token
@@ -8093,9 +8311,10 @@
                     rt.typos=this.voicePrepareMap(token.typos||{});
                     var seenAliases={};
                     rt.aliases=this.voicePrepareMap(this.settings&&this.settings.menu_alias||[]).concat(this.voicePrepareMap(token.aliases||{})).filter(function(row){if(seenAliases[row.from])return false;seenAliases[row.from]=true;return true;}).sort(function(a,b){return b.from.length-a.from.length;});
+                    this.voiceSetupParser(token);   // pos-voice-heard-20261212：原句 → 餐點
                     rt.keyterms=this.voiceKeyterms();
                     await this.voiceOpenSocket(token);
-                    this.voiceActive=true;this.voiceStatus='🎤 xAI 語音點餐中，請直接說餐點';
+                    this.voiceActive=true;this.voiceStatus=rt.parser?'🎤 xAI 語音點餐中，請直接說餐點':'🎤 xAI 語音點餐中（⚠️ 原句解析檔沒載入，照 xAI 寫的名稱）';   // pos-voice-heard-20261212
                     this.voiceArmIdleTimer();
                     clearTimeout(rt.maxTimer);
                     rt.maxTimer=setTimeout(function(){s.stopVoiceOrdering('語音點餐已達 6 分鐘自動停止，要再點請按 🎤');},POS_VOICE_MAX_MS);
@@ -8107,6 +8326,7 @@
             stopVoiceOrdering:function(message){
                 var rt=posVoiceRuntime;
                 ['idleTimer','maxTimer','connectTimer','readyTimer'].forEach(function(key){clearTimeout(rt[key]);rt[key]=null;});
+                Object.keys(rt.turns||{}).forEach(function(k){var tn=rt.turns[k];if(tn){clearTimeout(tn.timer);tn.timer=null;tn.done=true;}});   // pos-voice-heard-20261212
                 rt.ready=false;rt.collecting=false;rt.pre=[];rt.onReady=null;
                 if(rt.openReject){var reject=rt.openReject;rt.openReject=null;reject(new Error('語音點餐已停止'));}
                 var ws=rt.ws;rt.ws=null;
