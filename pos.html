@@ -20,7 +20,7 @@
   <script src="./order-batch-tools.20260809_002.js?v=20260902_001"></script>
   <script src="./print-jobs-alert.20260928_001.js"></script>
   <script src="./order-audio.20261209_001.js"></script><!-- order-audio-20261126：聽電話點餐／語音點餐的錄音；kiosk-voice-phonequiet-20261209：語音點餐中先暫停 -->
-  <script src="./pos-voice-parse.20261213_001.js"></script><!-- pos-voice-heard(2,3)：麥克風點餐照聽到的原句對菜單（簡稱、別名、錯字表、發音、快速單、打招呼不跳候選；20261213 加一片肉、剛剛的○○改成…） -->
+  <script src="./pos-voice-parse.20261213_002.js"></script><!-- pos-voice-heard(2,3)：麥克風點餐照聽到的原句對菜單（簡稱、別名、錯字表、發音、快速單、打招呼不跳候選；20261213 加一片肉、剛剛的○○改成…、都不要了） -->
   <style>
     [v-cloak]{display:none}*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
     body{font-family:"Helvetica Neue",Arial,"PingFang TC","Microsoft JhengHei",sans-serif;overscroll-behavior:none}
@@ -1187,10 +1187,10 @@
     const POS_VOICE_WS_URL='wss://api.x.ai/v1/realtime';
     const POS_VOICE_WORKLET_URL='./kiosk-mic-worklet.20261029_001.js';
     const POS_VOICE_IDLE_MS=30000,POS_VOICE_MAX_MS=6*60*1000;
-    // ★ pos-voice-heard-20261212：餐點照 xAI 轉文字的原句加（pos-voice-parse.20261213_001.js）；轉文字最多等 2.5 秒；
+    // ★ pos-voice-heard-20261212：餐點照 xAI 轉文字的原句加（pos-voice-parse.20261213_002.js）；轉文字最多等 2.5 秒；
     //   「加起司」「三個」「再一個」「不要了」只動 20 秒內語音剛加、店員還沒改過的那一行
     // ★ pos-voice-heard2-20261212：轉文字說完、xAI 點餐員沒回應時，再安靜 0.7 秒才算這一句說完
-    const POS_VOICE_PAGE='pos-voice-heard3-20261213',POS_VOICE_TX_WAIT_MS=2500,POS_VOICE_LINE_MS=20000,POS_VOICE_SETTLE_MS=700;
+    const POS_VOICE_PAGE='pos-voice-heard4-20261213',POS_VOICE_TX_WAIT_MS=2500,POS_VOICE_LINE_MS=20000,POS_VOICE_SETTLE_MS=700;
     const POS_VOICE_ADD_TOOL={type:'function',name:'add_items',description:'把「這一句」聽到的一或多樣餐點直接加到 POS 目前訂單（之前的句子說過的不要再放）。同一句的所有餐點放在同一次呼叫。',
         parameters:{type:'object',properties:{items:{type:'array',items:{type:'object',properties:{
             name:{type:'string',description:'餐點名稱：用【今日菜單】上的完整正式名稱；不確定就照聽到的原話'},
@@ -7985,6 +7985,7 @@
                         s.voiceDropRec(o.line);
                     }
                     else if(o.k==='pend'){at=s.voicePending.indexOf(o.p);if(at>=0)s.voicePending.splice(at,1);}
+                    else if(o.k==='unpend'){if(s.voicePending.indexOf(o.p)<0)s.voicePending.splice(Math.min(o.at,s.voicePending.length),0,o.p);}
                     else if(o.k==='mod'){at=cart.indexOf(o.to);if(at>=0){cart.splice(at,1,o.from);s.voiceDropRec(o.to);s.voicePutRec(o.rec);}}
                     else if(o.k==='rm'){if(cart.indexOf(o.line)<0){cart.splice(Math.min(o.at,cart.length),0,o.line);s.voicePutRec(o.rec);}}
                 }
@@ -8021,6 +8022,7 @@
                             pend({heard:a.heard,quantity:1,why:'preset',candidates:(a.templates||[]).map(function(t){return {name:String(a.preset.buttonLabel||'')+'－'+String(t&&t.label||''),price:null,preset:a.preset,template:t};})});return;
                         }
                         if(a.type==='remove'){msgs.push(s.voiceRemoveLine(a));return;}
+                        if(a.type==='clear'){msgs.push(s.voiceClearLines());return;}
                         if(a.type==='soldout'){msgs.push('⚠️ '+a.name+' 今天已下架');return;}
                         if(a.type==='again'){msgs.push(s.voiceAgain(a.qty));return;}
                         if(a.type==='modify'){msgs.push(s.voiceModifyLast(a));return;}
@@ -8068,17 +8070,39 @@
                     if(!gone&&(rt.undone||[]).some(function(x){return x.preset===preset;}))return '🗑️ 已拿掉 '+preset.buttonLabel+' 的快速單';   // 同一句前半段剛加的，收回重來時已經拿掉了
                     return gone?'🗑️ 已拿掉 '+preset.buttonLabel+' 的快速單（'+gone+' 項）':'「'+preset.buttonLabel+'」的快速單不是語音剛加的，要刪請在畫面上按';
                 }
+                if(a.last){   // 「（火腿蛋餅…）不要了」：語音剛加的那一道
+                    var lastL=this.voiceLastLine();
+                    if(!lastL)return '聽到「'+String(a.heard||'').slice(0,12)+'」，要拿掉哪一道請連名稱一起說（例如「火腿蛋餅不要了」）';
+                    names=[lastL.args.name];
+                }
+                var removed=[];
                 for(var i=rt.lines.length-1;i>=0;i--){
                     var l=rt.lines[i],idx=cart.indexOf(l.line);
                     if(idx<0)continue;
                     if(names.indexOf(l.args.name)===-1)continue;
                     cart.splice(idx,1);rt.lines.splice(i,1);
                     this.voiceOp({k:'rm',line:l.line,at:idx,rec:l});
-                    return '🗑️ 已拿掉 '+l.args.name;
+                    removed.push(l);
+                    if(!a.all)break;   // 「香雞蝸牛堡都不要了」：語音加的香雞蝸牛堡全部拿掉
                 }
+                if(removed.length)return '🗑️ 已拿掉 '+removed[0].args.name+(removed.length>1?'（'+removed.length+' 行）':'');
                 var und=(rt.undone||[]).filter(function(x){return names.indexOf(x.name)!==-1;})[0];
                 if(und)return '🗑️ 已拿掉 '+und.name;   // 同一句前半段剛加的，收回重來時已經拿掉了
                 return '「'+(a.name||String(a.heard||'').slice(0,12))+'」不是語音剛加的，要刪請在畫面上按';
+            },
+            voiceClearLines:function(){   // 「都不要了」「全部都不要了」「全部取消」：語音加的全部拿掉（店員手點的不動）、上方候選也清掉
+                var s=this,rt=posVoiceRuntime,cart=this.cart||[],gone=0;
+                for(var i=rt.lines.length-1;i>=0;i--){
+                    var l=rt.lines[i],idx=cart.indexOf(l.line);
+                    if(idx<0)continue;
+                    cart.splice(idx,1);rt.lines.splice(i,1);
+                    s.voiceOp({k:'rm',line:l.line,at:idx,rec:l});gone++;
+                }
+                var chips=this.voicePending.slice();
+                chips.forEach(function(p){var at=s.voicePending.indexOf(p);if(at>=0){s.voicePending.splice(at,1);s.voiceOp({k:'unpend',p:p,at:at});}});
+                var left=(this.cart||[]).length;
+                if(!gone&&!chips.length)return left?'目前訂單沒有語音加的餐點；店員手點的 '+left+' 項要刪請按「清空」':'目前訂單是空的';
+                return '🗑️ 語音加的全部拿掉了（'+gone+' 項'+(chips.length?'、候選 '+chips.length+' 個':'')+'）'+(left?'；店員手點的 '+left+' 項沒動':'');
             },
             voiceAgain:function(qty){   // 「再一個」：上一道語音加的照樣再加一份
                 var last=this.voiceLastLine();
@@ -8515,7 +8539,8 @@
                 this.voiceConnecting=true;this.voiceStatus='正在開啟麥克風…';this.voiceTranscript='';
                 rt.ready=false;rt.collecting=true;rt.pre=[];rt.seenCalls=new Set();rt.updateAttempt=0;rt.turnText='';rt.turnHadCall=false;
                 rt.items=[];rt.turnSeq=0;rt.respTurn=0;rt.outputsPending={};rt.history=[];rt.noDelete=false;rt.deleteErrors=0;rt.lastDeleteAt=0;
-                rt.utter={};rt.utterOrder=[];rt.utterSeq=0;rt.curItem='';rt.respItem='';rt.respOpen=false;rt.speaking=false;rt.speakAt=0;rt.lines=[];rt.eff=null;rt.parser=null;rt.noTx=false;rt.doneRules=null;rt.finishing=false;rt.idleMs=POS_VOICE_IDLE_MS;   // pos-voice-heard(2,3)
+                rt.utter={};rt.utterOrder=[];rt.utterSeq=0;rt.curItem='';rt.respItem='';rt.respOpen=false;rt.speaking=false;rt.speakAt=0;rt.eff=null;rt.parser=null;rt.noTx=false;rt.doneRules=null;rt.finishing=false;rt.idleMs=POS_VOICE_IDLE_MS;   // pos-voice-heard(2,3)
+                var cartNow=this.cart||[];rt.lines=(rt.lines||[]).filter(function(l){return l&&cartNow.indexOf(l.line)!==-1;});   // pos-voice-heard3-20261213：上一次按 🎤 語音加的、還在目前訂單上的，這次照樣可以「剛剛的…」「都不要了」
                 this.voiceLog=[];this.voiceLogAdd('開始 '+POS_VOICE_PAGE);
                 try{
                     if(!window.isSecureContext)throw new Error('iPad 麥克風需要以 HTTPS 開啟 POS');
