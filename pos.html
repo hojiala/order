@@ -107,6 +107,20 @@
     .editor-btn.ghost{background:#e5e7eb;color:#475569}
     .editor-btn.solid{background:var(--day-theme-bg,linear-gradient(135deg,#f97316,#ef4444));color:var(--day-theme-on,#fff);display:flex;align-items:center;justify-content:space-between;gap:10px}
     .editor-btn.solid strong{font-weight:900}
+    /* ★ pos-voice-cue-20261213：語音點餐大橫條（連線中／可以說了／已停止） */
+    .pos-voice-banner{padding:10px 14px 11px 16px;border-bottom:1px solid}
+    .pos-voice-banner .pvb-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .pos-voice-banner .pvb-title{font-size:22px;font-weight:900;line-height:1.25;letter-spacing:.02em}
+    .pos-voice-banner .pvb-detail{margin-top:3px;font-size:14px;font-weight:700;line-height:1.4;word-break:break-all}
+    .pos-voice-banner .pvb-log{margin-left:8px;font-weight:400;text-decoration:underline;opacity:.8;cursor:pointer}
+    .pos-voice-banner .pvb-close{flex:0 0 auto;width:34px;height:34px;border-radius:999px;font-size:16px;opacity:.6}
+    .pvb-connecting{background:#fef3c7;border-color:#fcd34d;color:#92400e}
+    .pvb-ready{background:#16a34a;border-color:#15803d;color:#fff;animation:pvbFlash .42s ease-in-out 2}
+    .pvb-ready .pvb-detail{color:#dcfce7}
+    .pvb-stopped{background:#e5e7eb;border-color:#d1d5db;color:#374151}
+    .pvb-error{background:#fee2e2;border-color:#fca5a5;color:#b91c1c}
+    @keyframes pvbFlash{0%,100%{background:#16a34a}50%{background:#4ade80}}
+    @media (prefers-reduced-motion:reduce){.pvb-ready{animation:none}}
     /* ── 店內付款：墨綠金色計算機 ── */
     .store-pay-backdrop{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:8px;background:rgba(2,26,22,.72);backdrop-filter:blur(3px)}
     .store-pay-modal{--pay-green:#073c31;--pay-deep:#032b24;--pay-gold:#d5a84f;--pay-ivory:#fffaf0;width:min(31rem,100%);max-height:calc(100dvh - 16px);overflow-y:auto;border:1px solid rgba(213,168,79,.85);border-radius:24px;background:#f5eddd;color:#17342e;box-shadow:0 28px 70px rgba(0,20,16,.48),inset 0 0 0 3px rgba(255,255,255,.45)}
@@ -514,7 +528,7 @@
           <span v-if="orderMode==='pos'">&#128999; 目前訂單</span>
           <span v-else class="text-blue-700">&#128221; 編輯訂單 <span class="font-black text-orange-500">No.{{ fmtNo(editingOrder && editingOrder.orderNo) }}</span> <span class="text-gray-400 font-mono text-xs">&#35;{{ editingOrder && editingOrder.id.slice(-4).toUpperCase() }}</span></span>
         </p>
-        <p v-if="orderMode==='pos'" class="text-xs mt-0.5" :class="voiceActive ? 'text-green-600 font-bold' : 'text-gray-400'" @click="voiceLog.length && (voiceLogOpen=!voiceLogOpen)" :style="voiceLog.length ? 'cursor:pointer' : ''">
+        <p v-if="orderMode==='pos' && !voiceBannerKind" class="text-xs mt-0.5" :class="voiceActive ? 'text-green-600 font-bold' : 'text-gray-400'" @click="voiceLog.length && (voiceLogOpen=!voiceLogOpen)" :style="voiceLog.length ? 'cursor:pointer' : ''">
           {{ voiceStatus || '現場點餐' }}<span v-if="voiceTranscript">｜{{ voiceTranscript }}</span><span v-if="voiceLog.length" class="ml-1 font-normal text-gray-400 underline" data-pos-voice-log-toggle>{{ voiceLogOpen ? '收起紀錄' : '紀錄' }}</span>
         </p>
         <p v-if="orderMode!=='pos' && editingOrder" class="text-xs text-gray-400 mt-0.5">
@@ -539,6 +553,14 @@
           class="oa-card-btn oa-round" v-html="orderAudioIconHtml(editingOrder)"></button>
         <button v-if="orderMode!=='pos'" @click="exitOnline" class="text-xs bg-gray-200 hover:bg-gray-300 text-gray-600 px-3 py-1 rounded-lg transition whitespace-nowrap">取消修改</button>
       </div>
+    </div>
+    <!-- ★ pos-voice-cue-20261213：語音點餐大橫條：連線中（黃）→ 可以說了（綠、閃兩下）→ 自己停掉（灰／出錯紅） -->
+    <div v-if="voiceBannerKind" data-pos-voice-banner class="pos-voice-banner flex-shrink-0" :class="'pvb-'+voiceBannerKind" @click="voiceLog.length && (voiceLogOpen=!voiceLogOpen)" :style="voiceLog.length ? 'cursor:pointer' : ''">
+      <div class="pvb-head">
+        <span class="pvb-title">{{ voiceBannerTitle }}</span>
+        <button v-if="voiceBannerKind==='stopped' || voiceBannerKind==='error'" @click.stop="voiceEndedAuto=false" class="pvb-close" title="關閉" aria-label="關閉">&#10005;</button>
+      </div>
+      <p class="pvb-detail">{{ voiceBannerDetail }}<span v-if="voiceTranscript">｜{{ voiceTranscript }}</span><span v-if="voiceLog.length" class="pvb-log" data-pos-voice-log-toggle>{{ voiceLogOpen ? '收起紀錄' : '紀錄' }}</span></p>
     </div>
     <!-- phone-voicemail-pos-20261128：點開電話語音留言時，留言文字顯示在目前訂單上面（邊看邊點餐） -->
     <div v-if="orderMode!=='pos' && editingOrder && isVoicemailOrder(editingOrder)" data-voicemail-text data-voicemail-panel class="vm-text-box vm-pos-panel flex-shrink-0 overflow-y-auto">
@@ -1232,7 +1254,7 @@
     // ★ pos-voice-heard-20261212：餐點照 xAI 轉文字的原句加（pos-voice-parse.20261213_002.js）；轉文字最多等 2.5 秒；
     //   「加起司」「三個」「再一個」「不要了」只動 20 秒內語音剛加、店員還沒改過的那一行
     // ★ pos-voice-heard2-20261212：轉文字說完、xAI 點餐員沒回應時，再安靜 0.7 秒才算這一句說完
-    const POS_VOICE_PAGE='pos-voice-heard4-20261213',POS_VOICE_TX_WAIT_MS=2500,POS_VOICE_LINE_MS=20000,POS_VOICE_SETTLE_MS=700;
+    const POS_VOICE_PAGE='pos-voice-cue-20261213',POS_VOICE_TX_WAIT_MS=2500,POS_VOICE_LINE_MS=20000,POS_VOICE_SETTLE_MS=700;
     const POS_VOICE_ADD_TOOL={type:'function',name:'add_items',description:'把「這一句」聽到的一或多樣餐點直接加到 POS 目前訂單（之前的句子說過的不要再放）。同一句的所有餐點放在同一次呼叫。',
         parameters:{type:'object',properties:{items:{type:'array',items:{type:'object',properties:{
             name:{type:'string',description:'餐點名稱：用【今日菜單】上的完整正式名稱；不確定就照聽到的原話'},
@@ -1270,6 +1292,9 @@
     function posVoiceFeed(buf){
         var rt=posVoiceRuntime;
         if(!rt.ctx||!rt.acc||!buf||!buf.length)return;
+        var cueNow=Date.now(),cueE=0;for(var q=0;q<buf.length;q++)cueE+=buf[q]*buf[q];   // ★ pos-voice-cue-20261213
+        if(Math.sqrt(cueE/buf.length)>0.03)rt.loudAt=cueNow;   // 最近一次有人講話（音量夠大）的時間
+        if(rt.muteUntil&&cueNow<rt.muteUntil)buf=new Float32Array(buf.length);   // 「叮咚」播放中 → 送靜音，不讓提示音被當成點餐
         var from=rt.ctx.sampleRate,data=buf;
         if(from!==24000){
             var ratio=from/24000,src=new Float32Array(buf.length+1),out=[],t=rt.rsT;
@@ -1350,7 +1375,7 @@
                 activeView:"menu",editMode:false,
                 cart:[],custName:"",custPhone:"",isSubmitting:false,checkoutProgress:"",drawerOpening:false,cancelInFlight:{},
                 staffPresets:[],staffPresetsLoading:false,staffPresetsError:"",showStaffPresetPicker:false,selectedStaffPreset:null,staffPresetPending:null,
-                voiceActive:false,voiceConnecting:false,voiceStatus:"",voiceTranscript:"",voicePending:[],voiceLog:[],voiceLogOpen:false,
+                voiceActive:false,voiceConnecting:false,voiceStatus:"",voiceTranscript:"",voicePending:[],voiceLog:[],voiceLogOpen:false,voiceEndedAuto:false,
                 posMetaExpanded:false,showStorePayChoiceModal:false,showLinePayChoiceModal:false,showCounterSettingsModal:false,showCashCalculator:false,storePayDrawerOpened:false,storePayDrawerHandled:false,storePayGuardKind:"",drawerConfirm:null,drawerSkipAutoAt:0,drawerSettingsAt:0,showBackendStatus:false,posOrderNote:"",
                 counterResetTime:"00:00",counterMaxNo:999,counterLegacyValue:0,counterSaving:false,cashCalcInput:"",
                 ordersRealtimeUnsub:null,ordersRealtimeRefreshTimer:null,openTodayPending:false,openTodayResumeTimer:null,
@@ -1392,6 +1417,24 @@
             allCategories:function(){return this.settings.categories||[];},
             filteredMenu:function(){var s=this;if(!s.filterCat){if(s.settings.hideAllTab&&s.allCategories.length){s.filterCat=s.allCategories[0];return s.menu.filter(function(i){return i.category===s.allCategories[0];});}return s.menu;}return s.menu.filter(function(i){return i.category===s.filterCat;});},
             activeStaffPresets:function(){return (this.staffPresets||[]).filter(function(row){return row&&row.active!==false&&Array.isArray(row.templates)&&row.templates.length;});},
+            // ★ pos-voice-cue-20261213：語音點餐大橫條
+            voiceBannerKind:function(){
+                if(this.orderMode!=='pos')return '';
+                if(this.voiceConnecting)return 'connecting';
+                if(this.voiceActive)return 'ready';
+                if(this.voiceEndedAuto)return /^⚠️/.test(String(this.voiceStatus||''))?'error':'stopped';
+                return '';
+            },
+            voiceBannerTitle:function(){
+                var k=this.voiceBannerKind;
+                return k==='connecting'?'⏳ 連線中，請稍等…':k==='ready'?'🎤 可以說了':k==='error'?'⚠️ 語音已停止，要再點請按 🎤':k==='stopped'?'語音已停止，要再點請按 🎤':'';
+            },
+            voiceBannerDetail:function(){
+                var t=String(this.voiceStatus||'');
+                if(this.voiceBannerKind==='ready'&&t==='🎤 xAI 語音點餐中，請直接說餐點')return 'xAI 語音點餐中';
+                if(this.voiceBannerKind==='error')return t.replace(/^⚠️\s*/,'');
+                return t;
+            },
             cartTotal:function(){return this.cart.reduce(function(s,i){return s+(Number(i.itemTotal)||0);},0);},
             cartCount:function(){return this.cart.reduce(function(s,i){return s+i.qty;},0);},
             // ★ pos-bag-split-20261012：每袋目前的工單標示（只算有餐點的袋）
@@ -8669,6 +8712,7 @@
                 rt.items=[];rt.turnSeq=0;rt.respTurn=0;rt.outputsPending={};rt.history=[];rt.noDelete=false;rt.deleteErrors=0;rt.lastDeleteAt=0;
                 rt.utter={};rt.utterOrder=[];rt.utterSeq=0;rt.curItem='';rt.respItem='';rt.respOpen=false;rt.speaking=false;rt.speakAt=0;rt.eff=null;rt.parser=null;rt.noTx=false;rt.doneRules=null;rt.finishing=false;rt.idleMs=POS_VOICE_IDLE_MS;   // pos-voice-heard(2,3)
                 var cartNow=this.cart||[];rt.lines=(rt.lines||[]).filter(function(l){return l&&cartNow.indexOf(l.line)!==-1;});   // pos-voice-heard3-20261213：上一次按 🎤 語音加的、還在目前訂單上的，這次照樣可以「剛剛的…」「都不要了」
+                rt.muteUntil=0;rt.loudAt=0;this.voiceEndedAuto=false;   // pos-voice-cue-20261213
                 this.voiceLog=[];this.voiceLogAdd('開始 '+POS_VOICE_PAGE);
                 try{
                     if(!window.isSecureContext)throw new Error('iPad 麥克風需要以 HTTPS 開啟 POS');
@@ -8696,7 +8740,7 @@
                     rt.idleMs=this.voiceIdleMs();this.voiceLogAdd('沒聲音 '+Math.round(rt.idleMs/1000)+' 秒自動停止'+(this.settings&&this.settings.kioskVoice&&this.settings.kioskVoice.idleEndSec?'（manage 語音點餐設定）':''));   // pos-voice-heard3-20261213
                     rt.keyterms=this.voiceKeyterms();
                     await this.voiceOpenSocket(token);
-                    this.voiceActive=true;this.voiceStatus=rt.parser?'🎤 xAI 語音點餐中，請直接說餐點':'🎤 xAI 語音點餐中（⚠️ 原句解析檔沒載入，照 xAI 寫的名稱）';   // pos-voice-heard-20261212
+                    this.voiceActive=true;this.voiceReadyCue();this.voiceStatus=rt.parser?'🎤 xAI 語音點餐中，請直接說餐點':'🎤 xAI 語音點餐中（⚠️ 原句解析檔沒載入，照 xAI 寫的名稱）';   // pos-voice-heard-20261212
                     this.voiceArmIdleTimer();
                     clearTimeout(rt.maxTimer);
                     rt.maxTimer=setTimeout(function(){s.stopVoiceOrdering('語音點餐已達 6 分鐘自動停止，要再點請按 🎤');},POS_VOICE_MAX_MS);
@@ -8705,8 +8749,37 @@
                     this.voiceStatus='⚠️ '+String(error&&error.message||error);
                 }finally{this.voiceConnecting=false;}
             },
-            stopVoiceOrdering:function(message){
+            // ★ pos-voice-cue-20261213：兩聲提示音，用按 🎤 當下開好的音訊產生（不用音檔）；up=往上「叮咚」，否則往下「咚叮」。回傳播放毫秒，不能播回 0
+            voiceChime:function(up){
+                var ctx=posVoiceRuntime.ctx;
+                if(!ctx||ctx.state==='closed'||typeof ctx.createOscillator!=='function')return 0;
+                try{
+                    if(ctx.state==='suspended'&&ctx.resume)ctx.resume();
+                    var notes=up?[784,1175]:[1175,784],t0=ctx.currentTime+0.03,step=0.12,len=0.19;   // G5→D6／D6→G5
+                    notes.forEach(function(f,i){
+                        [[1,0.7],[2,0.12]].forEach(function(h){
+                            var o=ctx.createOscillator(),g=ctx.createGain(),st=t0+i*step;
+                            o.type='sine';o.frequency.setValueAtTime(f*h[0],st);
+                            g.gain.setValueAtTime(0.0001,st);
+                            g.gain.exponentialRampToValueAtTime(h[1],st+0.012);
+                            g.gain.exponentialRampToValueAtTime(0.0001,st+len);
+                            o.connect(g);g.connect(ctx.destination);
+                            o.start(st);o.stop(st+len+0.02);
+                        });
+                    });
+                    return Math.round((0.03+step*(notes.length-1)+len+0.02)*1000);
+                }catch(_){return 0;}
+            },
+            voiceReadyCue:function(){
+                // 準備好 →「叮咚」；店員還沒開口（0.8 秒內沒聲音）就在播放那一下送靜音給 xAI
+                var rt=posVoiceRuntime,quiet=Date.now()-(rt.loudAt||0)>800;
+                var ms=this.voiceChime(true);
+                if(ms&&quiet)rt.muteUntil=Date.now()+ms+150;
+                this.voiceLogAdd(ms?'叮咚（可以說了）':'可以說了（這台沒播出提示音）');
+            },
+            stopVoiceOrdering:function(message,opts){
                 var rt=posVoiceRuntime;
+                var cueLive=this.voiceActive||this.voiceConnecting,cueAuto=cueLive&&!(opts&&opts.manual);   // pos-voice-cue-20261213：不是店員按 ■ 停的 =「自己停掉」
                 ['idleTimer','maxTimer','connectTimer','readyTimer'].forEach(function(key){clearTimeout(rt[key]);rt[key]=null;});
                 clearTimeout(rt.txTimer);rt.txTimer=null;rt.speaking=false;   // pos-voice-heard2-20261212
                 Object.keys(rt.utter||{}).forEach(function(k){var u=rt.utter[k];if(u){clearTimeout(u.timer);u.timer=null;}});
@@ -8718,12 +8791,19 @@
                 try{if(rt.node){if(rt.node.port)rt.node.port.onmessage=null;rt.node.onaudioprocess=null;rt.node.disconnect();}}catch(_){}
                 try{if(rt.source)rt.source.disconnect();}catch(_){}
                 try{if(rt.sink)rt.sink.disconnect();}catch(_){}
-                try{if(rt.stream)rt.stream.getTracks().forEach(function(track){track.stop();});}catch(_){}
-                try{if(rt.ctx&&rt.ctx.state!=='closed')rt.ctx.close();}catch(_){}
+                var cueStream=rt.stream,cueCtx=rt.ctx,cueMs=cueAuto?this.voiceChime(false):0;   // 自己停掉 →「咚叮」，播完才關麥克風和音訊
+                var cueRelease=function(){
+                    try{if(cueStream)cueStream.getTracks().forEach(function(track){track.stop();});}catch(_){}
+                    try{if(cueCtx&&cueCtx.state!=='closed')cueCtx.close();}catch(_){}
+                };
+                if(cueMs)setTimeout(cueRelease,cueMs+80);else cueRelease();
+                rt.muteUntil=0;
                 rt.node=null;rt.source=null;rt.sink=null;rt.stream=null;rt.ctx=null;rt.acc=null;rt.accLen=0;rt.seenCalls=new Set();rt.turnText='';
                 this.voiceActive=false;this.voiceConnecting=false;this.voiceTranscript='';this.voiceStatus=message===undefined?'語音點餐已停止':message;
+                if(cueLive)this.voiceEndedAuto=cueAuto;
+                if(cueAuto)this.voiceLogAdd(cueMs?'咚叮（自己停掉）':'自己停掉（這台沒播出提示音）');
             },
-            toggleVoiceOrdering:function(){if(this.voiceActive||this.voiceConnecting)this.stopVoiceOrdering();else this.startVoiceOrdering();},
+            toggleVoiceOrdering:function(){if(this.voiceActive||this.voiceConnecting)this.stopVoiceOrdering(undefined,{manual:true});else this.startVoiceOrdering();},
             getQty:function(id){return this.cart.filter(function(i){return i.id===id;}).reduce(function(s,i){return s+i.qty;},0);},
             quickAdd:function(item){
                 // ★ 快速加入：永遠直接加入購物車，有選項的使用預設值
@@ -9648,7 +9728,7 @@
                     s.offlineSubmitting=false;
                 });
             },
-            clearCart:function(){this.cart=[];this.custName="";this.custPhone="";this.posPickupDate=this.todayStr;this.posPickupTime="";this.posOrderType="takeout";this.posTableLabel="";this.posOrderNote="";},
+            clearCart:function(){this.voiceEndedAuto=false;this.cart=[];this.custName="";this.custPhone="";this.posPickupDate=this.todayStr;this.posPickupTime="";this.posOrderType="takeout";this.posTableLabel="";this.posOrderNote="";},
             openStorePayChoice:function(){
                 if(!this.cart.length||this.isSubmitting)return;
                 this.showCashCalculator=true;// ★ pos-drawer-guard-20261213：計算機預設展開，按「計算機」仍可收合
