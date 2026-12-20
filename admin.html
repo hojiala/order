@@ -242,7 +242,7 @@
                                 
                                 <div v-if="activeMenu === order.id" class="absolute bottom-12 right-0 bg-white rounded-lg shadow-2xl border border-gray-200 w-36 overflow-hidden z-30">
                                     <button @click="openEditModal(order); activeMenu = null" class="w-full text-left px-4 py-3 hover:bg-blue-50 text-blue-600 border-b text-sm font-bold">✏️ 編輯訂單</button>
-                                    <button @click="printOrder(order); activeMenu = null" class="w-full text-left px-4 py-3 hover:bg-gray-100 text-gray-700 border-b text-sm font-bold">🖨️ 補印工單</button>
+                                    <button @click="printOrder(order); activeMenu = null" class="w-full text-left px-4 py-3 hover:bg-gray-100 text-gray-700 border-b text-sm font-bold">{{ isDmDraftOrder(order) ? '🖨️ DM 出單（不修改）' : '🖨️ 補印工單' }}</button>
                                     <button @click="printReceipt(order); activeMenu = null" class="w-full text-left px-4 py-3 hover:bg-gray-100 text-gray-700 border-b text-sm font-bold">🧾 印收據</button>
                                     <button v-if="getDisplayStatus(order) !== 'done' && getDisplayStatus(order) !== 'cancelled'" @click="cancelOrder(order); activeMenu = null" class="w-full text-left px-4 py-3 hover:bg-red-50 text-red-600 text-sm font-bold">❌ 取消訂單</button>
                                     <!-- 20261024 phone cancel linepay refund：已取消但 LINE Pay 還沒退款 -->
@@ -4162,6 +4162,24 @@
                     }
                     const blocked = await this.reprintBlockReason(order, silent);
                     if (blocked) return { ok: false, skipped: true, reason: blocked };
+                    // dm-print-20261220：DM 拍照「送進 POS 再改」還沒出過工單（print_task＝dm_draft_…）→ 這裡是第一次出單，不是補印：
+                    //   印一般工單，print_task 換成 kitchen_… 存回去（和 POS 的「DM 出單（不修改）」一樣）。
+                    //   以前 admin 印成「補印」卻還記著「待出單」，之後取消就以為廚房沒收過、不印取消單（12/20 店內）。
+                    //   批次補印照 POS 的做法先略過還沒出過的 DM 單。
+                    if (this.isDmDraftOrder(order)) {
+                        if (silent) return { ok: false, skipped: true, reason: 'dm_draft' };
+                        try {
+                            const task = `kitchen_${Date.now()}`;
+                            await this.updateOrderMirror(order.id, { print_task: task, paymentMethod: order.paymentMethod || 'store', paymentStatus: order.paymentStatus || 'pending' }, order);
+                            const result = await this.writeToPrintQueue(order.id, task, Object.assign({}, order, { print_task: task }));
+                            if (!result || result.ok === false) throw ((result && result.error) || new Error('列印服務無回應'));
+                            this.toast('🖨️ DM 單出單中...');
+                            return result;
+                        } catch (err) {
+                            this.toast('❌ DM 單出單失敗：' + err);
+                            return { ok: false, error: err };
+                        }
+                    }
                     try {
                         const reprintTask = `kitchen_reprint_${Date.now()}`;
                         const result = await this.writeToPrintQueue(order.id, reprintTask, order);
