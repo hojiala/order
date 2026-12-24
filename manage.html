@@ -3115,7 +3115,14 @@
                 <div v-if="getDetailItemNote(item, viewingOrder, getOriginalDetailItemIndex(viewingOrder, item))" class="text-xs text-blue-400 mt-0.5 bg-blue-900/20 px-2 py-1 rounded">📋 備註：{{ getDetailItemNote(item, viewingOrder, getOriginalDetailItemIndex(viewingOrder, item)) }}</div>
                 <div v-if="getDetailDrinkNote(item, viewingOrder, getOriginalDetailItemIndex(viewingOrder, item))" class="text-xs text-blue-400 mt-0.5 bg-blue-900/20 px-2 py-1 rounded">🥤 飲料備註：{{ getDetailDrinkNote(item, viewingOrder, getOriginalDetailItemIndex(viewingOrder, item)) }}</div>
             </div>
-            <div v-if="getDetailOrderNote(viewingOrder)" class="py-3 border-t border-slate-700"><p class="text-xs text-purple-400 bg-purple-900/20 px-3 py-2 rounded-lg">📋 訂單備註：{{ getDetailOrderNote(viewingOrder) }}</p></div>
+            <div v-if="getDetailOrderNote(viewingOrder)" class="py-3 border-t border-slate-700">
+                <p v-if="splitDmNote(viewingOrder).own" class="text-xs text-purple-400 bg-purple-900/20 px-3 py-2 rounded-lg">📋 訂單備註：{{ splitDmNote(viewingOrder).own }}</p>
+                <!-- dm-note-fold-20261225：DM 拍照單自動加的「請確認」收合，點一下才展開；其他來源的單不變 -->
+                <details v-if="splitDmNote(viewingOrder).auto.length" data-dm-note class="text-xs text-purple-400 bg-purple-900/20 px-3 py-2 rounded-lg" :style="splitDmNote(viewingOrder).own ? 'margin-top:8px' : ''">
+                    <summary class="cursor-pointer select-none font-bold">{{ splitDmNote(viewingOrder).title }}</summary>
+                    <p v-for="(t, i) in splitDmNote(viewingOrder).auto" :key="i" class="mt-1">{{ i + 1 }}. {{ t }}</p>
+                </details>
+            </div>
         </div>
         <div class="px-5 py-4 border-t border-slate-700 bg-slate-800/80">
             <div class="flex justify-between items-center mb-1">
@@ -8354,6 +8361,20 @@ window._resetCountUp = function() {
                     }.bind(this));
                 }.bind(this));
                 return cleaned.join('\uFF0C');
+            },
+            // dm-note-fold-20261225：DM 拍照單的備註分成兩段。own＝顧客寫的、店員打的（照樣直接顯示）；auto＝拍照台自動加的提醒（收合）
+            //   其他來源的單 own＝整段、auto＝空的。匯出報表照舊是完整備註（getDetailOrderNote）
+            splitDmNote: function(order) {
+                var note = this.getDetailOrderNote(order);
+                if (!order || (order.source !== 'dm_photo' && order.tableType !== 'dm_photo')) return { own: note, auto: [], raw: '', title: '' };
+                var own = [], raw = [], auto = [];
+                note.split('｜').map(function(x) { return x.trim(); }).filter(Boolean).forEach(function(x) {
+                    if (!/^(請確認：|DM 沒勾外帶|對不到菜單|(正面|背面)拍照時 DM 上有手)/.test(x)) { own.push(x); return; }
+                    raw.push(x);
+                    (x.indexOf('請確認：') === 0 ? x.slice(4).split('；') : [x]).forEach(function(t) { if (t.trim()) auto.push(t.trim()); });
+                });
+                var missing = auto.some(function(t) { return /^(對不到菜單|【停售】)/.test(t); });
+                return { own: own.join('｜'), auto: auto, raw: raw.join('｜'), title: '⚠️ 請確認 ' + auto.length + ' 項' + (missing ? '，有餐點沒加進訂單' : '') + '（點開看）' };
             },
             getDetailOrderNote: function(order) {
                 if (!order) return '';

@@ -174,7 +174,12 @@
 
                         <div class="p-4 flex-1">
                             <!-- 訂單備註 -->
-                            <div v-if="getDisplayOrderNote(order)" class="bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 mb-3 text-sm text-blue-700 font-bold">📝 備註：{{ getDisplayOrderNote(order) }}</div>
+                            <div v-if="splitDmNote(order).own" class="bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 mb-3 text-sm text-blue-700 font-bold">📝 備註：{{ splitDmNote(order).own }}</div>
+                            <!-- dm-note-fold-20261225：DM 拍照單自動加的「請確認」收合，點一下才展開；其他來源的單不變 -->
+                            <details v-if="splitDmNote(order).auto.length" data-dm-note class="bg-amber-50 border border-amber-300 rounded-lg px-3 py-2 mb-3 text-sm text-amber-700">
+                                <summary class="cursor-pointer select-none font-bold">{{ splitDmNote(order).title }}</summary>
+                                <div v-for="(t, i) in splitDmNote(order).auto" :key="i" class="mt-1.5 leading-relaxed">{{ i + 1 }}. {{ t }}</div>
+                            </details>
                             <!-- phone-voicemail-admin-20261128：電話語音留言的文字內容（和電話點餐首頁「歷史訂單總覽」同一段文字） -->
                             <div v-if="isVoicemailOrder(order)" class="vm-text-box" data-voicemail-text>
                                 <div class="vm-text-title">🎙️ 語音留言內容</div>
@@ -351,6 +356,11 @@
                             <label class="text-sm font-bold text-gray-700 mb-1 block">📝 訂單備註</label>
                             <textarea v-model="editOrderNote" rows="3" placeholder="輸入訂單備註…"
                                 class="w-full border-2 border-gray-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-blue-400 resize-none placeholder-gray-400"></textarea>
+                            <!-- dm-note-fold-20261225 -->
+                            <details v-if="editDmNote" data-dm-note class="bg-amber-50 border border-amber-300 rounded-lg px-3 py-2 mt-2 text-sm text-amber-700">
+                                <summary class="cursor-pointer select-none font-bold">{{ splitDmNote({ source: 'dm_photo', orderNote: editDmNote }).title }}</summary>
+                                <div v-for="(t, i) in splitDmNote({ source: 'dm_photo', orderNote: editDmNote }).auto" :key="i" class="mt-1.5 leading-relaxed">{{ i + 1 }}. {{ t }}</div>
+                            </details>
                         </div>
                         <div>
                             <label class="text-sm font-bold text-gray-700 mb-2 block">🍽️ 餐點明細</label>
@@ -529,6 +539,7 @@
                     editPickupDate: '',
                     editPickupTime: '',
                     editOrderNote: '',
+                    editDmNote: '',
                     editPayMethod: 'store',
                     lpConfirmed: {},
                     lpStatus: {},
@@ -1987,6 +1998,20 @@
                     if (!note) return '';
                     const operational = note === '\u73fe\u5834\u55ae' || note.indexOf('\u4fee\u6539\u539f\u6d41\u6c34\u865f\u78bc') !== -1;
                     return operational ? '' : note;
+                },
+                // dm-note-fold-20261225：DM 拍照單的備註分成兩段。own＝顧客寫的、店員打的（照樣直接顯示）；auto＝拍照台自動加的提醒（收合）。
+                //   分法和 Node-RED「過濾與格式轉換」的「工單不印拍照提醒」（dm-print-note-20261220）一樣；其他來源的單 own＝整段、auto＝空的
+                splitDmNote(order) {
+                    const note = this.getDisplayOrderNote(order);
+                    if (!order || (order.source !== 'dm_photo' && order.tableType !== 'dm_photo')) return { own: note, auto: [], raw: '', title: '' };
+                    const own = [], raw = [], auto = [];
+                    note.split('｜').map((x) => x.trim()).filter(Boolean).forEach((x) => {
+                        if (!/^(請確認：|DM 沒勾外帶|對不到菜單|(正面|背面)拍照時 DM 上有手)/.test(x)) { own.push(x); return; }
+                        raw.push(x);
+                        (x.indexOf('請確認：') === 0 ? x.slice(4).split('；') : [x]).forEach((t) => { if (t.trim()) auto.push(t.trim()); });
+                    });
+                    const missing = auto.some((t) => /^(對不到菜單|【停售】)/.test(t));
+                    return { own: own.join('｜'), auto, raw: raw.join('｜'), title: '⚠️ 請確認 ' + auto.length + ' 項' + (missing ? '，有餐點沒加進訂單' : '') + '（點開看）' };
                 },
                 getDisplayOrderItems(order) {
                     const items = (order && Array.isArray(order.items)) ? order.items : [];
@@ -4643,7 +4668,10 @@
                     this.editModal = JSON.parse(JSON.stringify(order));
                     this.editPickupDate = order.pickupDate || '';
                     this.editPickupTime = order.pickupTime || '';
-                    this.editOrderNote = order.orderNote || '';
+                    // dm-note-fold-20261225：DM 單的備註欄只放顧客寫的、店員打的；自動的「請確認」另外收合，存檔時接回去（工單不印那一段，店員的字接在它後面會一起不見）
+                    const dmNote = this.splitDmNote(order);
+                    this.editDmNote = dmNote.raw;
+                    this.editOrderNote = dmNote.raw ? dmNote.own : (order.orderNote || '');
                     this.editPayMethod = order.paymentMethod || 'store';
                     this.editModalKitchenSig = this.editModalKitchenSignature();
                 },
@@ -4703,7 +4731,7 @@
                             pickupDate: this.editPickupDate,
                             pickupTime: this.editPickupTime,
                             pickupTimeLabel: this.editPickupTime || '',
-                            orderNote: this.editOrderNote,
+                            orderNote: this.editDmNote ? [String(this.editOrderNote || '').trim(), this.editDmNote].filter(Boolean).join('｜') : this.editOrderNote,
                             items: this.editModal.items,
                             total: Array.isArray(this.editModal.items) ? this.editModal.items.reduce((s,i)=>s+(Number(i.itemTotal)||0),0) : Number(this.editModal.total||0),
                             paymentMethod: realPm,

@@ -385,7 +385,12 @@
                     <p class="mb-1 text-[11px] font-bold text-gray-400">餐點明細</p>
                     <p class="whitespace-pre-line text-xs leading-relaxed text-gray-700" style="overflow-wrap:anywhere">{{ orderItemsSummary(order) }}</p>
                   </div>
-                  <p v-if="order.orderNote" class="mt-1.5 text-xs leading-relaxed text-blue-500" style="overflow-wrap:anywhere">&#128221; {{ order.orderNote }}</p>
+                  <p v-if="splitDmNote(order).own" class="mt-1.5 text-xs leading-relaxed text-blue-500" style="overflow-wrap:anywhere">&#128221; {{ splitDmNote(order).own }}</p>
+                  <!-- dm-note-fold-20261225：DM 拍照單自動加的「請確認」收合，點一下才展開（.stop：不會打開訂單）；其他來源的單不變 -->
+                  <details v-if="splitDmNote(order).auto.length" data-dm-note @click.stop class="mt-1.5 text-xs leading-relaxed text-amber-700 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1.5" style="overflow-wrap:anywhere">
+                    <summary class="cursor-pointer select-none font-bold">{{ splitDmNote(order).title }}</summary>
+                    <p v-for="(t,i) in splitDmNote(order).auto" :key="i" class="mt-1">{{ i+1 }}. {{ t }}</p>
+                  </details>
                   <!-- phone-voicemail-pos-20261128：電話語音留言的文字內容（和電話點餐首頁「歷史訂單總覽」同一段文字） -->
                   <div v-if="isVoicemailOrder(order)" data-voicemail-text class="vm-text-box vm-pos-card">
                     <p class="vm-text-title">🎙️ 語音留言內容</p>
@@ -708,6 +713,11 @@
         <div v-if="editOrderType==='dinein'" class="flex flex-wrap gap-1">
           <button v-for="tbl in posTables" :key="tbl" @click="editTableLabel=tbl" :class="editTableLabel===tbl?'bg-blue-600 text-white':'bg-blue-50 text-blue-700'" class="px-2.5 py-1 rounded-lg font-bold text-xs transition border border-blue-200">{{ tbl }}</button>
         </div>
+        <!-- dm-note-fold-20261225：修改 DM 單時，邊和顧客確認邊看 -->
+        <details v-if="editDmNote" data-dm-note class="text-xs leading-relaxed text-amber-700 bg-amber-50 border border-amber-300 rounded-lg px-3 py-1.5" style="overflow-wrap:anywhere">
+          <summary class="cursor-pointer select-none font-bold">{{ splitDmNote({source:'dm_photo',orderNote:editDmNote}).title }}</summary>
+          <div style="max-height:9rem;overflow-y:auto"><p v-for="(t,i) in splitDmNote({source:'dm_photo',orderNote:editDmNote}).auto" :key="i" class="mt-1">{{ i+1 }}. {{ t }}</p></div>
+        </details>
         <button @click="editShowCustomer=!editShowCustomer" class="w-full flex items-center justify-between bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg px-3 py-1.5 transition">
           <span class="text-xs font-bold text-blue-700">📋 客戶 / 時間 / 備註</span><span class="text-blue-400 text-xs">{{ editShowCustomer?'▲':'▼' }}</span></button>
         <div v-if="editShowCustomer" class="bg-blue-50 border border-blue-200 rounded-lg p-2.5 text-xs text-blue-700 space-y-1.5">
@@ -1379,7 +1389,7 @@
                 posMetaExpanded:false,showStorePayChoiceModal:false,showLinePayChoiceModal:false,showCounterSettingsModal:false,showCashCalculator:false,storePayDrawerOpened:false,storePayDrawerHandled:false,storePayGuardKind:"",drawerConfirm:null,drawerSkipAutoAt:0,drawerSettingsAt:0,showBackendStatus:false,posOrderNote:"",
                 counterResetTime:"00:00",counterMaxNo:999,counterLegacyValue:0,counterSaving:false,cashCalcInput:"",
                 ordersRealtimeUnsub:null,ordersRealtimeRefreshTimer:null,openTodayPending:false,openTodayResumeTimer:null,
-                editPickupDate:"",editPickupTime:"",editOrderNote:"",editCustomerName:"",editCustomerPhone:"",editingCartIdx:-1,
+                editPickupDate:"",editPickupTime:"",editOrderNote:"",editDmNote:"",editCustomerName:"",editCustomerPhone:"",editingCartIdx:-1,
                 editShowCustomer:false,editShowPayment:false,editOrderType:'takeout',editTableLabel:'',editingLinePayPaid:false,
                 posOrderType:'takeout',posTableLabel:'',posTables:[],cartDragIdx:null,
                 posBags:[],posBagSeq:0,posBagActive:0,posBagMoveIdx:-1,posBagMoveQty:1,// ★ pos-bag-split-20261012
@@ -9981,6 +9991,10 @@
                 this.editOrderNote=(latest&&latest.orderNote)||normalized.orderNote||normalized['訂單備註']||normalized.note||'';
                 this.editOrderNote=this.editOrderNote||(latest&&latest.orderNote)||normalized.orderNote||normalized.note||'';
                 if(String(this.editOrderNote||'').trim()==='現場單')this.editOrderNote='';
+                // dm-note-fold-20261225：DM 單的備註欄只放顧客寫的、店員打的；自動的「請確認」另外收合，存檔時接回去（工單不印那一段，店員的字接在它後面會一起不見）
+                var dmNote=this.splitDmNote(Object.assign({},this.editingOrder,{orderNote:this.editOrderNote}));
+                this.editDmNote=dmNote.raw;
+                if(dmNote.raw)this.editOrderNote=dmNote.own;
                 this.editPayMethod=(latest&&latest.paymentMethod)||normalized.paymentMethod||'store';
                 this.editOrderType=this.resolveOrderPickupMode(latest||normalized);
                 this.editTableLabel=(latest&&latest.tableLabel)||normalized.tableLabel||'';
@@ -9992,7 +10006,7 @@
                 if(typeof this.posBagLoadFromCart==='function')this.posBagLoadFromCart();// ★ pos-bag-split-20261012：備註前的袋標示拿掉、還原分袋
                 this.editKitchenSig=this.editKitchenSignature();
             },
-            exitOnline:function(){this.orderMode="pos";this.editingOrder=null;this.editKitchenSig="";this.cart=[];this.editPickupDate="";this.editPickupTime="";this.editOrderNote="";this.editCustomerName="";this.editCustomerPhone="";this.editShowCustomer=false;this.editShowPayment=false;this.editOrderType="takeout";this.editTableLabel="";this.editingLinePayPaid=false;},
+            exitOnline:function(){this.orderMode="pos";this.editingOrder=null;this.editKitchenSig="";this.cart=[];this.editPickupDate="";this.editPickupTime="";this.editOrderNote="";this.editDmNote="";this.editCustomerName="";this.editCustomerPhone="";this.editShowCustomer=false;this.editShowPayment=false;this.editOrderType="takeout";this.editTableLabel="";this.editingLinePayPaid=false;},
             resolveOrderDateKey:function(order){
                 var d=new Date((order&&order.timestamp)||Date.now());
                 return (order&&order._sourceDateKey)|| (order&&order.orderDateKey)|| (order&&order.pickupDate) || (d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2));
@@ -10079,6 +10093,20 @@
                     // ★ 同時寫入 print_queue 供 Node-RED 精準監聽
                     s.writeToPrintQueue(id,task,order);
                 });
+            },
+            // dm-note-fold-20261225：DM 拍照單的備註分成兩段。own＝顧客寫的、店員打的（照樣直接顯示）；auto＝拍照台自動加的提醒（收合）。
+            //   分法和 Node-RED「過濾與格式轉換」的「工單不印拍照提醒」（dm-print-note-20261220）一樣；其他來源的單 own＝整段、auto＝空的
+            splitDmNote:function(order){
+                var note=(order&&order.orderNote)||'';
+                if(!order||(order.source!=='dm_photo'&&order.tableType!=='dm_photo'))return {own:note,auto:[],raw:'',title:''};
+                var own=[],raw=[],auto=[];
+                String(note).split('｜').map(function(x){return x.trim();}).filter(Boolean).forEach(function(x){
+                    if(!/^(請確認：|DM 沒勾外帶|對不到菜單|(正面|背面)拍照時 DM 上有手)/.test(x)){own.push(x);return;}
+                    raw.push(x);
+                    (x.indexOf('請確認：')===0?x.slice(4).split('；'):[x]).forEach(function(t){if(t.trim())auto.push(t.trim());});
+                });
+                var missing=auto.some(function(t){return /^(對不到菜單|【停售】)/.test(t);});
+                return {own:own.join('｜'),auto:auto,raw:raw.join('｜'),title:'⚠️ 請確認 '+auto.length+' 項'+(missing?'，有餐點沒加進訂單':'')+'（點開看）'};
             },
             // dm-photo-pos-20261209：DM 拍照「送進 POS 再改（先不出單）」的單：print_task 是 dm_draft_…＝還沒出過工單
             isDmDraftOrder:function(order){
@@ -10250,7 +10278,7 @@
                         upd.orderDateKey=pickupDateMove.toDateKey;
                         upd.sourceRecordPath=pickupDateMove.toSourcePath;
                     }
-                    if(s.editOrderNote!==undefined)upd.orderNote=s.editOrderNote;
+                    if(s.editOrderNote!==undefined)upd.orderNote=s.editDmNote?[String(s.editOrderNote||'').trim(),s.editDmNote].filter(Boolean).join('｜'):s.editOrderNote;
                     // revived-order-revenue-20261110：店員正在修改時，樹莓派可能剛好把 LINE Pay 沒付成的單撤單（PB 記 wasCancelled=true），
                     //   POS 手上還是撤單前的內容（狀態在進行中、沒有撤單記號），存檔會把狀態寫回進行中，但 PB 會保留撤單記號。
                     //   所以進行中的單存檔時一律明確送 wasCancelled=false（否則已收款的單在 manage 營業報表被當成「已取消」漏算）
