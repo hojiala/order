@@ -6250,6 +6250,15 @@
             },
             // close-batch-20261228：以前一次把全部的單同時送出，單多時 PocketBase 塞車逾時，而且一般單還沒存好就先從畫面消失。
             //   現在每次送 6 張，存好才移除；沒存好的自動再試 2 次，還是不行就留在畫面上，再按一次結單只會送剩下的。
+            // close-fresh-20261228：畫面每 10 秒才更新一次，剛在別台取消（或改付款）的單，畫面上可能還是舊內容，
+            //   照舊內容結單會把取消記號蓋掉、營業額多算。所以按下結單後先向 PocketBase 重讀一次，用最新內容結單。
+            readLatestForClose:async function(){
+                var s=this;
+                if(s.ordersReadBackend==='firebase')return; // Firebase 備援時，清單本來就是即時的
+                // 正在讀的那一次可能是取消之前送出的，等它讀完再重讀
+                for(var i=0;i<50&&s.pbOrdersReadInFlight;i++)await new Promise(function(resolve){setTimeout(resolve,200);});
+                if(!await s.readPocketBaseOrdersPrimary())throw new Error('PocketBase 沒有回應');
+            },
             doArchiveAll:async function(){
                 var s=this;
                 if(s.closing)return;
@@ -6257,7 +6266,21 @@
                 var todayStr=today.getFullYear()+'-'+('0'+(today.getMonth()+1)).slice(-2)+'-'+('0'+today.getDate()).slice(-2);
                 // 找出未來預約訂單
                 var isFuture=function(o){return (o.pickupDate||'')>todayStr&&o.status!=='cancelled';};
-                var openOrders=(s.onlineOrders||[]).filter(function(o){return o&&o.status!=='archived';});
+                var listOpen=function(){return (s.onlineOrders||[]).filter(function(o){return o&&o.status!=='archived';});};
+                // close-fresh-20261228：把單換成最新內容。別台已經結掉的拿掉；PocketBase 裡沒有的維持原樣（存的時候會補建）。
+                //   只換不加：重讀時才出現的新單還沒有人看過，不能跟著結掉
+                var toLatest=function(list){
+                    if(s.ordersReadBackend==='firebase')return list;
+                    var keysOf=function(o){return [String(o.id||'')].concat(window.OrderBatchTools?window.OrderBatchTools.orderIdentityKeys(o):[]);};
+                    var open=new Map(),known=new Set();
+                    listOpen().forEach(function(o){keysOf(o).forEach(function(k){open.set(k,o);});});
+                    (s.integrationOrdersCache||[]).forEach(function(o){if(o)keysOf(o).forEach(function(k){known.add(k);});});
+                    return Array.from(new Set(list.map(function(o){
+                        var keys=keysOf(o),hit=keys.find(function(k){return open.has(k);});
+                        return hit!==undefined?open.get(hit):(keys.some(function(k){return known.has(k);})?null:o);
+                    }).filter(Boolean)));
+                };
+                var openOrders=listOpen();
                 var futureCount=openOrders.filter(isFuture).length;
                 var msg="確定要進行「結單」嗎？\n這會將今日及過去的訂單封存至歷史紀錄。";
                 if(futureCount>0)msg+="\n\n⚠️ 有 "+futureCount+" 筆未來預約訂單將保留在畫面上。";
@@ -6268,11 +6291,24 @@
                 var cartAtStart=JSON.stringify(s.cart||[]);
                 s.closing={done:0,total:total};
                 try{
+                    try{
+                        await s.readLatestForClose();
+                    }catch(err){
+                        alert('⚠️ 讀不到最新的訂單，這次還沒有結單，單都還在畫面上。\n\n請再按一次「🌙 結單」。\n\n原因：'+String((err&&err.message)||err||'後端沒有回應'));
+                        return;
+                    }
+                    pending=toLatest(openOrders).filter(function(o){return !isFuture(o);});
+                    if(!pending.length){s.toast("✅ 目前沒有待結單訂單");return;} // 重讀後發現都在別台結掉了
+                    total=pending.length;
+                    s.closing={done:0,total:total};
                     for(var round=0;pending.length&&round<3;round++){
                         if(round)await new Promise(function(resolve){setTimeout(resolve,round*2000);});
                         var failed=[],waiting=[];
                         for(var i=0;i<pending.length;i+=6){
-                            var group=pending.slice(i,i+6);
+                            var slice=pending.slice(i,i+6);
+                            var group=toLatest(slice); // 結單要跑十幾秒，這段時間畫面又更新過的話，用更新後的內容
+                            done+=slice.length-group.length; // 別台剛結掉的，不用再存
+                            if(!group.length){s.closing={done:done,total:total};continue;}
                             var results=await Promise.allSettled(group.map(function(o){return s.saveArchivedOrder(o);}));
                             var saved=[],errors=[];
                             results.forEach(function(r,k){if(r.status==='fulfilled')saved.push(r.value);else{failed.push(group[k]);errors.push(r.reason);}});

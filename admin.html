@@ -4461,6 +4461,7 @@
                             const dmDraftCancel = String(order.source || '') === 'dm_photo' && /^dm_draft/.test(String(order.print_task || ''));
                             if (!dmDraftCancel) this.writeToPrintQueue(order.id, cancelTask, latestOrder);
                         }
+                        if (this.ordersReadBackend !== 'firebase') this.readPocketBaseOrdersPrimary().catch(() => {}); // close-fresh-20261228：畫面馬上變「已取消」，不用等下一次更新
                     } catch (err) {
                         this.toast('❌ 取消訂單失敗：' + err);
                     }
@@ -4598,38 +4599,76 @@
                 // ★ 結單：只封存今天及過去的訂單，保留未來預約
                 // close-batch-20261228：以前一次把全部的單同時送出，單多時 PocketBase 塞車逾時，而且一般單還沒存好就先從畫面消失。
                 //   現在每次送 6 張，存好才移除；沒存好的自動再試 2 次，還是不行就留在畫面上，再按一次結單只會送剩下的。
+                // close-fresh-20261228：畫面每 10 秒才更新一次，剛取消（或剛在另一台取消、改付款）的單，畫面上可能還是舊內容，
+                //   照舊內容結單會把取消記號蓋掉、營業額多算。所以按下結單後先向 PocketBase 重讀一次，用最新內容結單。
+                async readLatestForClose() {
+                    if (this.ordersReadBackend === 'firebase') return; // Firebase 備援時，清單本來就是即時的
+                    // 正在讀的那一次可能是取消之前送出的，等它讀完再重讀
+                    for (let i = 0; i < 50 && this.pbOrdersReadInFlight; i++) await new Promise(resolve => setTimeout(resolve, 200));
+                    if (!await this.readPocketBaseOrdersPrimary()) throw new Error('PocketBase 沒有回應');
+                },
                 async dailyClose() {
                     if (this.closing) return;
                     const today = new Date();
                     const todayStr = today.getFullYear()+'-'+('0'+(today.getMonth()+1)).slice(-2)+'-'+('0'+today.getDate()).slice(-2);
                     // 畫面已隱藏、但後端其實沒封存的單（舊版結單失敗留下的，讀得到昨天以後的）一起補存
                     const isLeftover = (o) => !this.isPhoneCommandOrder(o) && (o.pickupDate || '') <= todayStr && this.getDisplayStatus(o) === 'archived';
-                    const cached = (this.integrationOrdersCache || []).filter(o => o && o.status !== 'archived');
-                    // 納入舊版僅在本機隱藏、但後端仍未封存的電話單，讓再次結單能補存。
-                    const closeOrders = Array.from(new Map([
-                        ...cached.filter(o => this.isPhoneCommandOrder(o) || isLeftover(o)),
-                        ...(this.phoneOrdersCache || []).filter(o => o && this.isPhoneCommandOrder(o) && o.status !== 'archived'),
-                        ...(this.orders || []).filter(o => o && o.status !== 'archived')
-                    ].map(o => [o.id, o])).values());
+                    const listOpen = () => {
+                        const cached = (this.integrationOrdersCache || []).filter(o => o && o.status !== 'archived');
+                        // 納入舊版僅在本機隱藏、但後端仍未封存的電話單，讓再次結單能補存。
+                        return Array.from(new Map([
+                            ...cached.filter(o => this.isPhoneCommandOrder(o) || isLeftover(o)),
+                            ...(this.phoneOrdersCache || []).filter(o => o && this.isPhoneCommandOrder(o) && o.status !== 'archived'),
+                            ...(this.orders || []).filter(o => o && o.status !== 'archived')
+                        ].map(o => [o.id, o])).values());
+                    };
+                    // close-fresh-20261228：把單換成最新內容。別台已經結掉的拿掉；PocketBase 裡沒有的維持原樣（存的時候會補建）。
+                    //   只換不加：重讀時才出現的新單還沒有人看過，不能跟著結掉
+                    const toLatest = (list) => {
+                        if (this.ordersReadBackend === 'firebase') return list;
+                        const keysOf = (o) => [String(o.id || '')].concat(window.OrderBatchTools ? window.OrderBatchTools.orderIdentityKeys(o) : []);
+                        const open = new Map(), known = new Set();
+                        listOpen().forEach(o => keysOf(o).forEach(k => open.set(k, o)));
+                        (this.integrationOrdersCache || []).forEach(o => { if (o) keysOf(o).forEach(k => known.add(k)); });
+                        return Array.from(new Set(list.map((o) => {
+                            const keys = keysOf(o), hit = keys.find(k => open.has(k));
+                            return hit !== undefined ? open.get(hit) : (keys.some(k => known.has(k)) ? null : o);
+                        }).filter(Boolean)));
+                    };
+                    const onScreen = listOpen();
                     // 找出未來訂單
                     const isFuture = (o) => o.status !== 'cancelled' && (o.pickupDate || '') > todayStr; // 預約明天以後
-                    const futureCount = closeOrders.filter(isFuture).length;
+                    const futureCount = onScreen.filter(isFuture).length;
                     var msg = "確定要進行「結單」嗎？\n這會將今日及過去的訂單封存至歷史紀錄。";
                     if (futureCount > 0) msg += "\n\n⚠️ 有 " + futureCount + " 筆未來預約訂單將保留在畫面上。";
                     if (!confirm(msg)) return;
-                    let pending = closeOrders.filter(o => !isFuture(o));
+                    let pending = onScreen.filter(o => !isFuture(o));
                     if (!pending.length) { this.toast("✅ 目前沒有需要結單的訂單"); return; }
-                    const total = pending.length;
+                    let total = pending.length;
                     let done = 0;
                     let lastError = null;
                     this.closing = { done, total };
                     try {
+                        try {
+                            await this.readLatestForClose();
+                        } catch (err) {
+                            this.toast('❌ 結單失敗：讀不到最新的訂單，請再按一次結單');
+                            if (typeof alert === 'function') alert('⚠️ 讀不到最新的訂單，這次還沒有結單，單都還在畫面上。\n\n請再按一次「🌙 結單」。\n\n原因：' + String((err && err.message) || err || '後端沒有回應'));
+                            return;
+                        }
+                        pending = toLatest(onScreen).filter(o => !isFuture(o));
+                        if (!pending.length) { this.toast("✅ 目前沒有需要結單的訂單"); return; } // 重讀後發現都在別台結掉了
+                        total = pending.length;
+                        this.closing = { done, total };
                         for (let round = 0; pending.length && round < 3; round++) {
                             if (round) await new Promise(resolve => setTimeout(resolve, round * 2000));
                             const failed = [];
                             let waiting = [];
                             for (let i = 0; i < pending.length; i += 6) {
-                                const group = pending.slice(i, i + 6);
+                                const slice = pending.slice(i, i + 6);
+                                const group = toLatest(slice); // 結單要跑十幾秒，這段時間畫面又更新過的話，用更新後的內容
+                                done += slice.length - group.length; // 別台剛結掉的，不用再存
+                                if (!group.length) { this.closing = { done, total }; continue; }
                                 const results = await Promise.allSettled(group.map(o => this.saveArchivedOrder(o)));
                                 const saved = results.filter(r => r.status === 'fulfilled').map(r => r.value);
                                 const errors = results.filter(r => r.status !== 'fulfilled').map(r => r.reason);
