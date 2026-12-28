@@ -72,8 +72,8 @@
                     <button @click="openBatchPrint" class="bg-white/20 hover:bg-white/30 text-white font-bold px-3 py-2 rounded text-sm transition shadow">
                         🖨️ 批次補印
                     </button>
-                    <button @click="dailyClose" class="bg-yellow-500 hover:bg-yellow-600 text-gray-900 font-bold px-4 py-2 rounded text-sm transition shadow-lg">
-                        🌙 結單
+                    <button @click="dailyClose" :disabled="!!closing" :style="closing ? 'opacity:.75;cursor:wait' : ''" class="bg-yellow-500 hover:bg-yellow-600 text-gray-900 font-bold px-4 py-2 rounded text-sm transition shadow-lg">
+                        🌙 {{ closing ? '結單中 ' + closing.done + '/' + closing.total : '結單' }}
                     </button>
                     <button @click="logout" class="bg-gray-700 hover:bg-red-600 text-white px-4 py-2 rounded text-sm transition">登出</button>
                 </div>
@@ -576,6 +576,7 @@
                     batchPrintProgress: '',
                     batchSummary: null,
                     toastMsg: '', toastTimer: null,
+                    closing: null,   // close-batch-20261228：結單進度 { done, total }，沒在結單時是 null
                     // ★ pos-linepay-inpage-qr-20261024：💚 LINE Pay 在 admin 上顯示 QR（不整頁跳到 LINE Pay）
                     adminQr: { show: false, state: '', orderId: '', transactionId: '', amount: 0, orderNo: '', url: '', error: '', openedAt: 0, elapsed: 0 },
                     printJobs: [], printJobsPanel: false, printJobsTimer: null, printJobsBusy: {}, printJobsError: '',
@@ -1211,11 +1212,9 @@
                     if (currentStatus === 'cancelled' && remote !== 'archived') return order;
                     return Object.assign({}, order, { status: remote, _remoteStatusOverride: remote });
                 },
-                writeRemoteStatusOverride(order, status) {
-                    const rawKeys = this.statusOverrideRawKeys(order);
-                    if (!rawKeys.length) return Promise.resolve();
+                statusOverrideUpdates(order, status) {
                     const updates = {};
-                    rawKeys.forEach((rawKey) => {
+                    this.statusOverrideRawKeys(order).forEach((rawKey) => {
                         const key = this.statusOverrideKeyFromRaw(rawKey);
                         if (!key) return;
                         updates['integration_sync/display_status_overrides/' + key] = {
@@ -1226,7 +1225,11 @@
                             updatedAt: Date.now()
                         };
                     });
-                    return update(ref(db), updates);
+                    return updates;
+                },
+                writeRemoteStatusOverride(order, status) {
+                    const updates = this.statusOverrideUpdates(order, status);
+                    return Object.keys(updates).length ? update(ref(db), updates) : Promise.resolve();
                 },
                 cleanDisplayNoteText(note) {
                     let text = String(note || '').trim();
@@ -1918,14 +1921,14 @@
                     });
                     const run = () => {
                         const hasCurrentMenu = Array.isArray(this.menuItems) && this.menuItems.length > 0;
-                        return readManageMenuFromPocketBase({ settings: this.settings || {}, timeoutMs: 3500, secureTimeoutMs: 3500, firebaseUser: auth.currentUser }).catch((manageErr) => {
+                        return readManageMenuFromPocketBase({ settings: this.settings || {}, timeoutMs: 12000, secureTimeoutMs: 12000, firebaseUser: auth.currentUser }).catch((manageErr) => {
                             console.warn('PocketBase protected menu read failed; using public menu:', manageErr && manageErr.message ? manageErr.message : manageErr);
                             return listMenuItemsFromPocketBase({ settings: this.settings || {}, timeoutMs: 2200, allowDirectCollectionFallback: true });
                         }).then((result) => {
                         if (result && result.ok && Array.isArray(result.items) && result.items.length) {
                             apply(result.items || []);
                             this.menuReadBackend = 'pocketbase';
-                            return;
+                            return true;
                         }
                         if (hasCurrentMenu) return;
                         return loadFirebaseOnce();
@@ -1935,8 +1938,19 @@
                         return loadFirebaseOnce();
                     });
                     };
-                    run();
-                    if (!this.menuSettingsPollTimer) this.menuSettingsPollTimer = setInterval(run, 60000);
+                    // admin-menu-version-20261228：以前每 60 秒把整份菜單重讀一次，Pi 忙的時候超過 3.5 秒，Console 就一直報逾時。
+                    //   改成每 60 秒只問版本號（幾十 bytes，和 POS 同一個來源），版本變了才重讀；讀取時限比照 POS／manage 用 12 秒。
+                    let menuVersion = '';
+                    const readVersion = () => fetch(String(this.pocketBaseUrl || 'https://pb.yuangi168.com').replace(/\/+$/, '') + '/api/public/menu-version', { cache: 'no-store' })
+                        .then((res) => res.ok ? res.json() : null).then((data) => String((data && data.version) || '')).catch(() => '');
+                    const refreshIfChanged = () => readVersion().then((next) => {
+                        const hasMenu = Array.isArray(this.menuItems) && this.menuItems.length > 0;
+                        if (hasMenu && (!next || next === menuVersion)) return;
+                        // 讀成功才記下新版本；沒讀到就下一分鐘再試
+                        return run().then((ok) => { if (ok && next) menuVersion = next; });
+                    });
+                    Promise.all([readVersion(), run()]).then(([version, ok]) => { if (ok) menuVersion = version; });
+                    if (!this.menuSettingsPollTimer) this.menuSettingsPollTimer = setInterval(refreshIfChanged, 60000);
                 },
                 // phone-voicemail-admin-20261128：電話語音留言（AI 沒辨識成訂單）的文字內容
                 //   新留言：Node-RED 存進 PB（customer.transcriptText），writer 帶到 order.transcriptText
@@ -4531,75 +4545,116 @@
                     // PB 封存是完成依據；顯示覆寫僅同步舊來源，不阻塞 PB 已完成的結單。
                     this.applyLocalStatusOverride(archived, 'archived');
                 },
+                // close-batch-20261228：把一張單存成「已封存」。後端確認存好才算數，沒存成功就丟錯誤；這裡不動畫面
+                async saveArchivedOrder(order) {
+                    // revived-order-revenue-20261110：進行中的單結單時不沿用 wasCancelled 舊記號
+                    // ★ 已取消訂單結單後 status 也要進 archived（wasCancelled 保留取消記號），否則 status 留在 cancelled 會永遠卡在進行中列表
+                    const archived = Object.assign({}, order, { status: 'archived', wasCancelled: order.status === 'cancelled' || (order.wasCancelled === true && !['new', 'making', 'done'].includes(order.status)) });
+                    const phone = this.isPhoneCommandOrder(order);
+                    if (this.ordersReadBackend === 'firebase' || (!phone && order._readBackend === 'firebase')) {
+                        const d = new Date(order.timestamp || Date.now());
+                        const dateKey = order.orderDateKey || order.pickupDate || (d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2));
+                        const updates = { ['orders_archive/' + dateKey + '/' + order.id]: archived };
+                        if (!phone) updates['orders/' + dateKey + '/' + order.id] = null; // phone_ai 是唯讀來源，電話單只寫封存桶
+                        Object.assign(updates, this.statusOverrideUpdates(archived, 'archived')); // 和顯示覆寫同一筆寫入，兩者一起成功才算
+                        // Firebase 斷線時 update() 會一直等，超過 10 秒就當作這次沒存成功（之後連上仍會補送，內容相同）
+                        await Promise.race([
+                            update(ref(db), updates),
+                            new Promise((resolve, reject) => setTimeout(() => reject(new Error('Firebase request timeout after 10000ms')), 10000))
+                        ]);
+                        return archived;
+                    }
+                    const result = await writeOrderToPocketBase(order.id, archived, {
+                        settings: this.settings, pocketBaseUrl: this.pocketBaseUrl,
+                        firebaseUser: auth.currentUser, sourcePage: 'admin_archive',
+                        allowPocketBaseUpdate: true, timeoutMs: 8000, secureTimeoutMs: 10000
+                    });
+                    if (!result || !result.ok) throw Object.assign(new Error((result && (result.message || result.reason)) || 'PocketBase archive unavailable'), { status: result && result.error && result.error.status });
+                    return archived;
+                },
+                // close-batch-20261228：已存好的單一起從畫面移除（顯示覆寫合併成一筆寫入，清單只重畫一次）
+                hideClosedOrders(archivedOrders) {
+                    const updates = {};
+                    const overrides = Object.assign({}, this.localStatusOverrides || {});
+                    archivedOrders.forEach((order) => {
+                        Object.assign(updates, this.statusOverrideUpdates(order, 'archived'));
+                        const key = this.isPhoneCommandOrder(order) ? this.statusOverrideKey(order) : ''; // 本機記號只留電話單（跟以前一樣），不讓 localStorage 變大
+                        if (key) overrides[key] = 'archived';
+                    });
+                    this.localStatusOverrides = overrides;
+                    this.saveLocalStatusOverrides();
+                    const byId = {};
+                    archivedOrders.forEach((order) => { byId[order.id] = order; });
+                    const mark = (rows) => (rows || []).map((order) => order && byId[order.id] ? Object.assign({}, order, { status: 'archived', wasCancelled: byId[order.id].wasCancelled }) : order);
+                    this.integrationOrdersCache = mark(this.integrationOrdersCache);
+                    this.phoneOrdersCache = mark(this.phoneOrdersCache);
+                    this.orders = (this.orders || []).filter((order) => !order || !byId[order.id]);
+                    if (Object.keys(updates).length) update(ref(db), updates).catch(err => console.warn('archive status override failed', err));
+                },
                 // ★ 結單：只封存今天及過去的訂單，保留未來預約
+                // close-batch-20261228：以前一次把全部的單同時送出，單多時 PocketBase 塞車逾時，而且一般單還沒存好就先從畫面消失。
+                //   現在每次送 6 張，存好才移除；沒存好的自動再試 2 次，還是不行就留在畫面上，再按一次結單只會送剩下的。
                 async dailyClose() {
+                    if (this.closing) return;
+                    const today = new Date();
+                    const todayStr = today.getFullYear()+'-'+('0'+(today.getMonth()+1)).slice(-2)+'-'+('0'+today.getDate()).slice(-2);
+                    // 畫面已隱藏、但後端其實沒封存的單（舊版結單失敗留下的，讀得到昨天以後的）一起補存
+                    const isLeftover = (o) => !this.isPhoneCommandOrder(o) && (o.pickupDate || '') <= todayStr && this.getDisplayStatus(o) === 'archived';
+                    const cached = (this.integrationOrdersCache || []).filter(o => o && o.status !== 'archived');
                     // 納入舊版僅在本機隱藏、但後端仍未封存的電話單，讓再次結單能補存。
                     const closeOrders = Array.from(new Map([
-                        ...(this.integrationOrdersCache || []).filter(o => o && this.isPhoneCommandOrder(o) && o.status !== 'archived'),
+                        ...cached.filter(o => this.isPhoneCommandOrder(o) || isLeftover(o)),
                         ...(this.phoneOrdersCache || []).filter(o => o && this.isPhoneCommandOrder(o) && o.status !== 'archived'),
                         ...(this.orders || []).filter(o => o && o.status !== 'archived')
                     ].map(o => [o.id, o])).values());
-                    const today = new Date();
-                    const todayStr = today.getFullYear()+'-'+('0'+(today.getMonth()+1)).slice(-2)+'-'+('0'+today.getDate()).slice(-2);
                     // 找出未來訂單
-                    const futureOrders = closeOrders.filter(o => {
-                        if (o.status === 'archived' || o.status === 'cancelled') return false;
-                        var pd = o.pickupDate || '';
-                        return pd > todayStr; // 預約明天以後
-                    });
-                    const futureCount = futureOrders.length;
+                    const isFuture = (o) => o.status !== 'cancelled' && (o.pickupDate || '') > todayStr; // 預約明天以後
+                    const futureCount = closeOrders.filter(isFuture).length;
                     var msg = "確定要進行「結單」嗎？\n這會將今日及過去的訂單封存至歷史紀錄。";
                     if (futureCount > 0) msg += "\n\n⚠️ 有 " + futureCount + " 筆未來預約訂單將保留在畫面上。";
                     if (!confirm(msg)) return;
-                    const updates = {};
-                    const phoneCmds = [];
-                    const pbArchiveJobs = [];
-                    const futureIds = futureOrders.map(o => o.id);
-                    closeOrders.forEach(o => {
-                        if (o.status !== 'archived' && futureIds.indexOf(o.id) === -1) {
-                            if (this.isPhoneCommandOrder(o)) {
-                                phoneCmds.push(this.archivePhoneOrder(o));
-                                return;
-                            }
-                            // ★ 已取消訂單結單後 status 也要進 archived（wasCancelled 保留取消記號），
-                            //   否則 status 留在 cancelled 會永遠卡在進行中列表
-                            // revived-order-revenue-20261110：撤單後又重新收款的單（狀態回到進行中）結單時不沿用 wasCancelled 舊記號
-                            const archivedOrder = Object.assign({}, o, { status: 'archived', wasCancelled: (o.status === 'cancelled' || (o.wasCancelled === true && !['new', 'making', 'done'].includes(o.status))) });
-                            const d = new Date(o.timestamp || Date.now());
-                            const dateKey = o.orderDateKey || o.pickupDate || (d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2));
-                            phoneCmds.push(this.writeRemoteStatusOverride(archivedOrder, archivedOrder.status).catch(err => {
-                                console.warn('archive status override failed', err && err.message ? err.message : err);
-                                return false;
-                            }));
-                            if (this.ordersReadBackend === 'firebase' || o._readBackend === 'firebase') {
-                                updates['orders_archive/' + dateKey + '/' + o.id] = archivedOrder;
-                                updates['orders/' + dateKey + '/' + o.id] = null;
-                            } else {
-                                pbArchiveJobs.push(writeOrderToPocketBase(o.id, archivedOrder, {
-                                    settings: this.settings,
-                                    firebaseUser: auth.currentUser,
-                                    sourcePage: 'admin_archive',
-                                    allowPocketBaseUpdate: true
-                                }).then(result => {
-                                    if (!result || !result.ok) throw new Error((result && (result.message || result.reason)) || 'PocketBase archive unavailable');
-                                    return result;
-                                }));
-                            }
-                        }
-                    });
-                    if (!Object.keys(updates).length && !phoneCmds.length && !pbArchiveJobs.length) { this.toast("✅ 目前沒有需要結單的訂單"); return; }
+                    let pending = closeOrders.filter(o => !isFuture(o));
+                    if (!pending.length) { this.toast("✅ 目前沒有需要結單的訂單"); return; }
+                    const total = pending.length;
+                    let done = 0;
+                    let lastError = null;
+                    this.closing = { done, total };
                     try {
-                        const jobs = pbArchiveJobs.concat(phoneCmds);
-                        if (Object.keys(updates).length) jobs.push(update(ref(db), updates));
-                        const results = await Promise.allSettled(jobs);
-                        const failed = results.filter(r => r.status !== 'fulfilled');
-                        if (failed.length) throw new Error('部分訂單封存失敗，請重試：' + (failed[0].reason.message || failed[0].reason));
-                        var msg = "✅ 結單完成！辛苦了！";
-                        if (futureCount > 0) msg += "\n（" + futureCount + " 筆未來預約訂單已保留）";
-                        this.toast(msg);
-                    } catch (err) {
-                        this.toast("❌ 結單失敗：" + (err && err.message ? err.message : err));
+                        for (let round = 0; pending.length && round < 3; round++) {
+                            if (round) await new Promise(resolve => setTimeout(resolve, round * 2000));
+                            const failed = [];
+                            let waiting = [];
+                            for (let i = 0; i < pending.length; i += 6) {
+                                const group = pending.slice(i, i + 6);
+                                const results = await Promise.allSettled(group.map(o => this.saveArchivedOrder(o)));
+                                const saved = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+                                const errors = results.filter(r => r.status !== 'fulfilled').map(r => r.reason);
+                                results.forEach((r, k) => { if (r.status !== 'fulfilled') failed.push(group[k]); });
+                                if (errors.length) lastError = errors[0];
+                                if (saved.length) {
+                                    this.hideClosedOrders(saved);
+                                    done += saved.length;
+                                    this.closing = { done, total };
+                                } else if (errors.every(e => !(e && e.status >= 400 && e.status < 500))) {
+                                    waiting = pending.slice(i + 6); // 整組都沒回應：後端塞車或斷線，先停下來等一下，不要再往下送
+                                    break;
+                                }
+                            }
+                            pending = waiting.concat(failed); // 還沒送過的排前面，避免少數有問題的單擋住其他單
+                        }
+                    } finally {
+                        this.closing = null;
                     }
+                    if (pending.length) {
+                        const reason = String((lastError && lastError.message) || lastError || '後端沒有回應');
+                        this.toast('❌ 結單失敗：還有 ' + pending.length + ' 張沒存好，請再按一次結單');
+                        // 提示只會停幾秒，結單又要等，容易漏看；改用要按確定的視窗
+                        if (typeof alert === 'function') alert('⚠️ 還有 ' + pending.length + ' 張沒存好，已留在畫面上。\n（已存好 ' + done + ' 張）\n\n請再按一次「🌙 結單」，只會送剩下的這幾張。\n\n原因：' + reason);
+                        return;
+                    }
+                    msg = "✅ 結單完成！共 " + total + " 張，辛苦了！";
+                    if (futureCount > 0) msg += "（" + futureCount + " 筆未來預約訂單已保留）";
+                    this.toast(msg);
                 },
                 playAlert() {
                     this.alertSound.currentTime = 0;

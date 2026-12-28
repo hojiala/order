@@ -261,8 +261,8 @@
         <button @click="editMode=!editMode"
           :class="editMode ? 'bg-red-500 text-white' : 'bg-white/20 hover:bg-white/30 text-white'"
           class="text-xs px-2 py-1.5 rounded-lg font-bold transition">{{ editMode ? "🔴 上下架" : "⚡ 上下架" }}</button>
-        <button @click="doArchiveAll"
-          class="text-xs px-2 py-1.5 rounded-lg font-bold bg-yellow-400 hover:bg-yellow-300 text-gray-900 transition">🌙 結單</button>
+        <button @click="doArchiveAll" :disabled="!!closing" :style="closing?'opacity:.75;cursor:wait':''"
+          class="text-xs px-2 py-1.5 rounded-lg font-bold bg-yellow-400 hover:bg-yellow-300 text-gray-900 transition">🌙 {{ closing ? '結單中 '+closing.done+'/'+closing.total : '結單' }}</button>
         <button @click="openCounterSettings"
           title="流水號設定"
           class="text-xs px-2 py-1.5 rounded-lg font-bold bg-white/20 hover:bg-white/30 text-white transition">🔢</button>
@@ -1397,6 +1397,7 @@
                 // ★ pos-stale-today-20261116：今天的日期改成會跟著時鐘更新的資料（見 refreshToday）
                 currentDayStr:(function(){var d=new Date();return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2);})(),
                 orderMode:"pos",editingOrder:null,
+                closing:null,// close-batch-20261228：結單進度 {done,total}，沒在結單時是 null
                 onlineOrders:[],ordersLoading:false,assigningNos:{},orderBuckets:{},orderBucketUnsubs:[],integrationOrdersUnsub:null,integrationOrdersCache:[],phoneOrdersUnsub:null,phoneOrdersCache:[],useIntegrationView:false,ordersReadBackend:'checking',settingsReadBackend:'checking',menuReadBackend:'checking',lastWriteBackend:'',lastWriteAt:0,menuEditOverrideUntil:0,menuLocalOverrides:{},menuSettingsPollTimer:null,menuVersion:'',menuVersionPollTimer:null,menuVersionReadInFlight:false,pbOrdersPollTimer:null,pbOrdersReadInFlight:false,pbOrdersEverConnected:false,pbOrdersFailureCount:0,pbOrdersSuccessStreak:0,ordersFallbackHoldUntil:0,remoteStatusOverrides:{},remoteStatusOverridesUnsub:null,orderHydrateInFlight:{},orderHydrateDone:{},
                 orderSearch:"",
                 showBatchPrint:false,batchPrintFrom:"",batchPrintTo:"",batchPrinting:false,batchPrintProgress:"",batchSummary:null,
@@ -4005,12 +4006,10 @@
                 if(currentStatus==='cancelled'&&status!=='archived')return order;
                 return Object.assign({},order,{status:status,_remoteStatusOverride:status});
             },
-            writeRemoteStatusOverride:function(order,status){
+            statusOverrideUpdates:function(order,status){
                 var s=this;
-                var rawKeys=s.statusOverrideRawKeys(order);
-                if(!rawKeys.length)return Promise.resolve();
                 var updates={};
-                rawKeys.forEach(function(rawKey){
+                s.statusOverrideRawKeys(order).forEach(function(rawKey){
                     var key=s.statusOverrideKeyFromRaw(rawKey);
                     if(!key)return;
                     updates['integration_sync/display_status_overrides/'+key]={
@@ -4021,7 +4020,11 @@
                         updatedAt:Date.now()
                     };
                 });
-                return update(ref(db),updates);
+                return updates;
+            },
+            writeRemoteStatusOverride:function(order,status){
+                var updates=this.statusOverrideUpdates(order,status);
+                return Object.keys(updates).length?update(ref(db),updates):Promise.resolve();
             },
             listenRemoteStatusOverrides:function(){
                 var s=this;
@@ -6168,6 +6171,7 @@
                 if(top<8)top=rect.bottom+4;
                 this.menuPos={top:Math.max(8,top),right:Math.round(window.innerWidth-rect.right)};
             },
+            // close-batch-20261228：結單已改走 saveArchivedOrder()＋hideClosedOrders()，這支目前沒有畫面在用，只留給既有測試
             archivePhoneOrder:async function(order){
                 var s=this;
                 // revived-order-revenue-20261110：進行中的單（新訂單／製作中／已完成）結單時不沿用 wasCancelled 舊記號
@@ -6188,78 +6192,106 @@
                 s.phoneOrdersCache=mark(s.phoneOrdersCache);
                 s.onlineOrders=mark(s.onlineOrders).filter(function(o){return o.status!=='archived';});
             },
-            doArchiveAll:async function(){
+            // close-batch-20261228：把一張單存成「已封存」。後端確認存好才算數，沒存成功就丟錯誤；這裡不動畫面
+            saveArchivedOrder:async function(o){
                 var s=this;
-                var today=new Date();
-                var todayStr=today.getFullYear()+'-'+('0'+(today.getMonth()+1)).slice(-2)+'-'+('0'+today.getDate()).slice(-2);
-                // 找出未來預約訂單
-                var futureIds=[];
-                s.onlineOrders.forEach(function(o){
-                    var pd=o.pickupDate||'';
-                    if(pd>todayStr&&o.status!=='cancelled')futureIds.push(o.id);
-                });
-                var msg="確定要進行「結單」嗎？\n這會將今日及過去的訂單封存至歷史紀錄。";
-                if(futureIds.length>0)msg+="\n\n⚠️ 有 "+futureIds.length+" 筆未來預約訂單將保留在畫面上。";
-                if(!confirm(msg))return;
-                var updates={};
-                var phoneCmds=[];
-                var pbArchiveJobs=[];
-                s.onlineOrders.forEach(function(o){
-                    if(futureIds.indexOf(o.id)!==-1)return;
-                    if(o.status==="archived")return;
-                    if(s.isPhoneCommandOrder(o)){
-                        phoneCmds.push(s.archivePhoneOrder(o));
-                        return;
-                    }
+                var phone=s.isPhoneCommandOrder(o);
+                // revived-order-revenue-20261110：撤單後又被調出重新收款的單（狀態回到進行中）結單時不沿用 wasCancelled 舊記號，否則結單後變回「已取消」
+                // ★ 已取消訂單結單後 status 也要進 archived（wasCancelled 保留取消記號）：PB 沒有 archive 桶，status 留在 cancelled 會永遠卡在「進行中」列表
+                var archived=Object.assign({},o,{status:'archived',wasCancelled:o.status==='cancelled'||(o.wasCancelled===true&&['new','making','done'].indexOf(String(o.status||''))<0)});
+                var updates=null;
+                if(phone){
+                    // phone_ai 是唯讀來源，電話單只寫封存桶
+                    if(s.ordersReadBackend==='firebase'){updates={};updates['orders_archive/'+s.resolveOrderDateKey(o)+'/'+o.id]=archived;}
+                }else{
                     var sourcePath=String((o.integration&&o.integration.sourceRecordPath)||o.sourceRecordPath||'').trim();
                     var sourceMatch=sourcePath.match(/(?:^|\/)orders\/(\d{4}-\d{2}-\d{2})\/([^\/?#]+)/);
                     var validDate=function(v){return /^\d{4}-\d{2}-\d{2}$/.test(String(v||'').trim());};
-                    var d = new Date(o.timestamp || Date.now());
-                    var fallbackDate = d.getFullYear() + '-' + ('0'+(d.getMonth()+1)).slice(-2) + '-' + ('0'+d.getDate()).slice(-2);
+                    var d=new Date(o.timestamp||Date.now());
+                    var fallbackDate=d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2);
                     var dateCandidates=[sourceMatch&&sourceMatch[1],o.orderDateKey,o.pickupDate,fallbackDate].filter(function(v,i,arr){v=String(v||'').trim();return validDate(v)&&arr.indexOf(v)===i;});
                     var dateKey=dateCandidates[0]||fallbackDate;
-                    // revived-order-revenue-20261110：撤單後又被調出重新收款的單（狀態回到進行中）結單時不沿用 wasCancelled 舊記號，否則結單後變回「已取消」
-                    var wasCancelled=o.status==="cancelled"||(o.wasCancelled===true&&!(o.status==="new"||o.status==="making"||o.status==="done"));
-                    // ★ 已取消訂單結單後 status 也要進 archived（wasCancelled 保留取消記號）：
-                    //   PB 沒有 archive 桶，status 留在 cancelled 會永遠卡在「進行中」列表
-                    var archivedOrder=Object.assign({},o,{
-                        status:"archived",
-                        wasCancelled:wasCancelled,
-                        orderDateKey:dateKey
-                    });
-                    archivedOrder.integration=Object.assign({},archivedOrder.integration||{},{
+                    archived.orderDateKey=dateKey;
+                    archived.integration=Object.assign({},archived.integration||{},{
                         sourceRecordPath:"orders_archive/"+dateKey+"/"+o.id,
                         archivedFrom:sourcePath||("orders/"+dateKey+"/"+o.id)
                     });
-                    phoneCmds.push(s.writeRemoteStatusOverride(archivedOrder,archivedOrder.status).catch(function(err){
-                        console.warn('archive status override failed:',err&&err.message?err.message:err);
-                        return false;
-                    }));
                     if(s.ordersReadBackend==='firebase'||o._readBackend==='firebase'){
-                        updates["orders_archive/" + dateKey + "/" + o.id] = archivedOrder;
+                        updates={};
+                        updates["orders_archive/"+dateKey+"/"+o.id]=archived;
                         dateCandidates.forEach(function(k){updates["orders/"+k+"/"+o.id]=null;});
-                    }else{
-                        pbArchiveJobs.push(s.syncPocketBaseOrder(o.id,archivedOrder,'pos_archive').then(function(result){
-                            if(!result||!result.ok)throw new Error((result&&(result.message||result.reason||result.error&&result.error.message))||'PocketBase archive unavailable');
-                            return result;
-                        }).catch(function(err){
-                            console.warn('PB archive failed:',err&&err.message?err.message:err);
-                            throw err;
-                        }));
                     }
-                  });
-                if(!Object.keys(updates).length&&!phoneCmds.length&&!pbArchiveJobs.length){s.toast("✅ 目前沒有待結單訂單");return;}
+                }
+                if(updates){
+                    Object.assign(updates,s.statusOverrideUpdates(archived,'archived')); // 和顯示覆寫同一筆寫入，兩者一起成功才算
+                    // Firebase 斷線時 update() 會一直等，超過 10 秒就當作這次沒存成功（之後連上仍會補送，內容相同）
+                    await Promise.race([update(ref(db),updates),new Promise(function(resolve,reject){setTimeout(function(){reject(new Error('Firebase request timeout after 10000ms'));},10000);})]);
+                    return archived;
+                }
+                var result=await s.syncPocketBaseOrder(o.id,archived,'pos_archive');
+                if(!result||!result.ok)throw Object.assign(new Error((result&&(result.message||result.reason||result.error&&result.error.message))||'PocketBase archive unavailable'),{status:result&&result.error&&result.error.status});
+                return archived;
+            },
+            // close-batch-20261228：已存好的單一起從畫面移除（顯示覆寫合併成一筆寫入，清單只重畫一次）
+            hideClosedOrders:function(archivedOrders){
+                var s=this,updates={},byId={};
+                archivedOrders.forEach(function(o){byId[o.id]=o;Object.assign(updates,s.statusOverrideUpdates(o,'archived'));});
+                var mark=function(rows){return (rows||[]).map(function(o){return o&&byId[o.id]?Object.assign({},o,byId[o.id]):o;});};
+                s.integrationOrdersCache=mark(s.integrationOrdersCache);
+                s.phoneOrdersCache=mark(s.phoneOrdersCache);
+                s.onlineOrders=(s.onlineOrders||[]).filter(function(o){return !o||!byId[o.id];});
+                if(Object.keys(updates).length)update(ref(db),updates).catch(function(err){console.warn('archive status override failed:',err);});
+            },
+            // close-batch-20261228：以前一次把全部的單同時送出，單多時 PocketBase 塞車逾時，而且一般單還沒存好就先從畫面消失。
+            //   現在每次送 6 張，存好才移除；沒存好的自動再試 2 次，還是不行就留在畫面上，再按一次結單只會送剩下的。
+            doArchiveAll:async function(){
+                var s=this;
+                if(s.closing)return;
+                var today=new Date();
+                var todayStr=today.getFullYear()+'-'+('0'+(today.getMonth()+1)).slice(-2)+'-'+('0'+today.getDate()).slice(-2);
+                // 找出未來預約訂單
+                var isFuture=function(o){return (o.pickupDate||'')>todayStr&&o.status!=='cancelled';};
+                var openOrders=(s.onlineOrders||[]).filter(function(o){return o&&o.status!=='archived';});
+                var futureCount=openOrders.filter(isFuture).length;
+                var msg="確定要進行「結單」嗎？\n這會將今日及過去的訂單封存至歷史紀錄。";
+                if(futureCount>0)msg+="\n\n⚠️ 有 "+futureCount+" 筆未來預約訂單將保留在畫面上。";
+                if(!confirm(msg))return;
+                var pending=openOrders.filter(function(o){return !isFuture(o);});
+                if(!pending.length){s.toast("✅ 目前沒有待結單訂單");return;}
+                var total=pending.length,done=0,lastError=null;
+                var cartAtStart=JSON.stringify(s.cart||[]);
+                s.closing={done:0,total:total};
                 try{
-                    var jobs=pbArchiveJobs.concat(phoneCmds);
-                    if(Object.keys(updates).length)jobs.push(update(ref(db),updates));
-                    var results=await Promise.allSettled(jobs);
-                    var failed=results.filter(function(r){return r.status!=='fulfilled';});
-                    if(failed.length)throw new Error('部分訂單封存失敗，請重試：'+(failed[0].reason.message||failed[0].reason));
-                    var msg="✅ 結單完成！辛苦了！";
-                    if(futureIds.length>0)msg+="（"+futureIds.length+"筆未來預約已保留）";
-                    s.toast(msg);
-                    s.exitOnline();
-                }catch(e){alert("結單失敗："+(e&&e.message?e.message:e));}
+                    for(var round=0;pending.length&&round<3;round++){
+                        if(round)await new Promise(function(resolve){setTimeout(resolve,round*2000);});
+                        var failed=[],waiting=[];
+                        for(var i=0;i<pending.length;i+=6){
+                            var group=pending.slice(i,i+6);
+                            var results=await Promise.allSettled(group.map(function(o){return s.saveArchivedOrder(o);}));
+                            var saved=[],errors=[];
+                            results.forEach(function(r,k){if(r.status==='fulfilled')saved.push(r.value);else{failed.push(group[k]);errors.push(r.reason);}});
+                            if(errors.length)lastError=errors[0];
+                            if(saved.length){
+                                s.hideClosedOrders(saved);
+                                done+=saved.length;
+                                s.closing={done:done,total:total};
+                            }else if(errors.every(function(e){return !(e&&e.status>=400&&e.status<500);})){
+                                waiting=pending.slice(i+6); // 整組都沒回應：後端塞車或斷線，先停下來等一下，不要再往下送
+                                break;
+                            }
+                        }
+                        pending=waiting.concat(failed); // 還沒送過的排前面，避免少數有問題的單擋住其他單
+                    }
+                }finally{s.closing=null;}
+                if(pending.length){
+                    alert("⚠️ 還有 "+pending.length+" 張沒存好，已留在畫面上。\n（已存好 "+done+" 張）\n\n請再按一次「🌙 結單」，只會送剩下的這幾張。\n\n原因："+String((lastError&&lastError.message)||lastError||'後端沒有回應'));
+                    return;
+                }
+                msg="✅ 結單完成！共 "+total+" 張，辛苦了！";
+                if(futureCount>0)msg+="（"+futureCount+"筆未來預約已保留）";
+                s.toast(msg);
+                // 結單要跑幾秒，這段時間店員可能已經開始點下一張現場單，不要把購物車清掉
+                if(s.orderMode!=='pos'||s.editingOrder||JSON.stringify(s.cart||[])===cartAtStart)s.exitOnline();
             },
             normalizeCounterResetTime:function(value){
                 var t=String(value||'00:00').trim();
