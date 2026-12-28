@@ -1037,6 +1037,7 @@
                 <div>
                     <h2 class="text-xl font-bold text-white">{{ lineMemberOrdersMode ? memberOrdersTitle : '營業統計' }}</h2>
                     <p class="text-slate-400 text-sm mt-0.5">{{ lineMemberOrdersMode ? memberOrdersSubtitle : '查看歷史訂單與營業額' }}</p>
+                    <p v-if="!lineMemberOrdersMode && statsFromFallback && !statsLoading" class="text-sm mt-1 font-bold" style="color:#fbbf24">⚠️ PocketBase 讀取失敗，現在看到的是 Firebase 備援資料，數字可能不同，請稍後按「重新整理」</p>
                 </div>
                 <button @click="lineMemberOrdersMode ? closeLineMemberOrders() : refreshStats()" class="bg-slate-700 hover:bg-slate-600 text-slate-300 hover:text-white font-bold px-4 py-2.5 rounded-xl transition flex items-center gap-2 text-sm border border-slate-600">
                     {{ lineMemberOrdersMode ? '← 返回會員名單' : '🔄 重新整理' }}
@@ -3762,7 +3763,7 @@ window._resetCountUp = function() {
     import { initializeApp } from "https://www.gstatic.com/firebasejs/9.22.0/firebase-app.js";
     import { getDatabase, ref, query, orderByKey, limitToLast, set, get, push, update, remove, onValue, onChildAdded, onChildChanged } from "https://www.gstatic.com/firebasejs/9.22.0/firebase-database.js";
     import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/9.22.0/firebase-auth.js";
-    import { listOrdersFromPocketBase, backfillOrdersToPocketBase, readSettingsFromPocketBase, readManageSettingsFromPocketBase, readManageMenuFromPocketBase, listMenuItemsFromPocketBase, rememberPublicMenuItems, rememberPublicSettings, writeMenuItemToPocketBase, deleteMenuItemFromPocketBase, updateMenuSortInPocketBase, writeSettingsToPocketBase, requestLineMembers, saveMemberNote, requestLuckyWheelAdmin, requestStaffOrderPresets, requestMenuAvailabilitySchedule, pocketBaseRecordToOrder, isReservedOrderId } from "./pocketbase-order-writer.20260809_005.js?v=20261025_lucky_wheel_2";
+    import { listOrdersFromPocketBase, readSettingsFromPocketBase, readManageSettingsFromPocketBase, readManageMenuFromPocketBase, listMenuItemsFromPocketBase, rememberPublicMenuItems, rememberPublicSettings, writeMenuItemToPocketBase, deleteMenuItemFromPocketBase, updateMenuSortInPocketBase, writeSettingsToPocketBase, requestLineMembers, saveMemberNote, requestLuckyWheelAdmin, requestStaffOrderPresets, requestMenuAvailabilitySchedule, pocketBaseRecordToOrder, isReservedOrderId } from "./pocketbase-order-writer.20260809_005.js?v=20261025_lucky_wheel_2";
     import { isManageUser } from "./staff-auth-activation.20260818_001.js?v=20260818_001";
 
     const firebaseConfig = {
@@ -4052,6 +4053,7 @@ window._resetCountUp = function() {
                 })(),
                 statsStart: '', statsEnd: '',
                 statsOrders: [], statsLoading: false, allOrdersCache: null,
+                statsFromFallback: false, // manage-stats-20261228：目前的數字來自 Firebase 備援
                 statsSearch: '',
                 remoteStatusOverrides: {},
                 statsStatusUnsubs: [], statsStatusRefreshTimer: null,
@@ -11558,19 +11560,39 @@ window._resetCountUp = function() {
                     this.statsSortDir = key === 'total' || key === 'orderNo' ? -1 : 1;
                 }
             },
-            backfillStatsOrdersToPocketBase: function(orders) {
+            // manage-stats-20261228：以前整個月一次讀，PocketBase 要 6 秒以上，加上網路常超過 8 秒，就改用 Firebase 備援（數字會不同）。
+            //   改成每 8 天一批、同時最多 2 批、每批最多等 15 秒。PocketBase 一次最多只給 62 天，分批後選很長的日期範圍也不會漏。
+            readStatsOrdersFromPocketBase: function(dates) {
                 var self = this;
-                if (!Array.isArray(orders) || !orders.length) return Promise.resolve({ ok: false, attempted: 0 });
-                return backfillOrdersToPocketBase(orders, {
-                    settings: self.settings || {},
-                    firebaseUser: auth.currentUser,
-                    pocketBaseUrl: self.settings && self.settings.pocketBaseUrl,
-                    pocketBaseOrdersCollection: (self.settings && self.settings.pocketBaseOrdersCollection) || 'orders',
-                    sourcePage: 'manage_firebase_fallback',
-                    limit: 50,
-                    lookupTimeoutMs: 4500,
-                    timeoutMs: 2500
-                }).catch(function() { return { ok: false }; });
+                var chunks = [];
+                for (var i = 0; i < dates.length; i += 8) chunks.push(dates.slice(i, i + 8));
+                var results = [];
+                var next = 0;
+                var readNext = function() {
+                    if (next >= chunks.length) return Promise.resolve();
+                    var at = next++;
+                    return listOrdersFromPocketBase({
+                        settings: self.settings || {},
+                        pocketBaseUrl: self.settings && self.settings.pocketBaseUrl,
+                        pocketBaseOrdersCollection: (self.settings && self.settings.pocketBaseOrdersCollection) || 'orders',
+                        sourcePage: 'manage',
+                        firebaseUser: auth.currentUser,
+                        dateKeys: chunks[at],
+                        perPage: 500,
+                        maxPages: 12,
+                        timeoutMs: 15000
+                    }).then(function(result) {
+                        if (!result || !result.ok) {
+                            next = chunks.length; // 有一批失敗就不用再讀其他批
+                            throw new Error((result && result.message) || 'PocketBase stats unavailable');
+                        }
+                        results[at] = Array.isArray(result.orders) ? result.orders : [];
+                        return readNext();
+                    });
+                };
+                return Promise.all([readNext(), readNext()]).then(function() {
+                    return [].concat.apply([], results.reverse()); // 日期由新到舊，和以前一次讀的順序相同
+                });
             },
             loadStats: function() {
                 var self = this;
@@ -11581,6 +11603,7 @@ window._resetCountUp = function() {
                 self.statsLoading = true;
                 self.allOrdersCache = null;
                 self._detailMenuIndex = null;
+                var seq = self._statsLoadSeq = (self._statsLoadSeq || 0) + 1;
                 if (self.statsMode === 'single' && !self.statsDate) {
                     self.statsDate = self.getTodayStr();
                 }
@@ -11603,25 +11626,17 @@ window._resetCountUp = function() {
                     });
                 };
                 if (!self._forceFirebaseStatsOnce) {
-                    return listOrdersFromPocketBase({
-                        settings: self.settings || {},
-                        pocketBaseUrl: self.settings && self.settings.pocketBaseUrl,
-                        pocketBaseOrdersCollection: (self.settings && self.settings.pocketBaseOrdersCollection) || 'orders',
-                        sourcePage: 'manage',
-                        firebaseUser: auth.currentUser,
-                        dateKeys: datesToFetch,
-                        perPage: 500,
-                        maxPages: 12,
-                        timeoutMs: 8000
-                    }).then(function(result) {
-                        if (!result || !result.ok) throw new Error((result && result.message) || 'PocketBase stats unavailable');
-                        self.allOrdersCache = (Array.isArray(result.orders) ? result.orders : []).map(function(o) {
+                    return self.readStatsOrdersFromPocketBase(datesToFetch).then(function(orders) {
+                        if (seq !== self._statsLoadSeq) return self.statsOrders;
+                        self.statsFromFallback = false;
+                        self.allOrdersCache = orders.map(function(o) {
                             return self.applyStatusOverrideToOrder(self.normalizeStatsOrder(o));
                         });
                         self.syncLinePayTransactionState();
                         self.doFilter();
                         return self.statsOrders;
                     }).catch(function(e) {
+                        if (seq !== self._statsLoadSeq) return self.statsOrders;
                         console.warn('PocketBase stats read failed; using Firebase fallback:', e && e.message ? e.message : e);
                         self._forceFirebaseStatsOnce = true;
                         return self.loadStats();
@@ -11714,7 +11729,7 @@ window._resetCountUp = function() {
                     if (archivedSource) {
                         if (String(merged.status || '').toLowerCase() !== 'cancelled') {
                             merged.status = 'archived';
-                            merged.wasCancelled = false;
+                            merged.wasCancelled = merged.wasCancelled === true;
                         } else {
                             merged.wasCancelled = true;
                         }
@@ -11756,7 +11771,7 @@ window._resetCountUp = function() {
                             if (archivedSource) {
                                 if (String(nextMerged.status || '').toLowerCase() !== 'cancelled') {
                                     nextMerged.status = 'archived';
-                                    nextMerged.wasCancelled = false;
+                                    nextMerged.wasCancelled = nextMerged.wasCancelled === true;
                                 } else {
                                     nextMerged.wasCancelled = true;
                                 }
@@ -11893,7 +11908,7 @@ window._resetCountUp = function() {
                                     var archived = Object.assign({ id: e[0] }, e[1]);
                                     if (archived.status !== 'cancelled') {
                                         archived.status = 'archived';
-                                        archived.wasCancelled = false;
+                                        archived.wasCancelled = archived.wasCancelled === true; // 已取消的單結單後 status 也是 archived
                                     } else {
                                         archived.wasCancelled = true;
                                     }
@@ -11910,6 +11925,8 @@ window._resetCountUp = function() {
                 })();
 
                 return Promise.all([bucketPromise, phonePromise, overridesPromise]).then(function(parts) {
+                    if (seq !== self._statsLoadSeq) return self.statsOrders;
+                    self.statsFromFallback = true;
                     var bucketOrders = Array.isArray(parts[0]) ? parts[0] : [];
                     var phoneOrders = Array.isArray(parts[1]) ? parts[1] : [];
                     self.remoteStatusOverrides = parts[2] || {};
@@ -11917,7 +11934,6 @@ window._resetCountUp = function() {
                     bucketOrders.forEach(function(o){ mergeOrderById(mergedMap, o); });
                     // phone_ai/orders 是電話訂單的備援真相源，最後合併。
                     phoneOrders.forEach(function(o){ mergeOrderById(mergedMap, o); });
-                    self.backfillStatsOrdersToPocketBase(Object.values(mergedMap));
                     self.allOrdersCache = collapseStatsByDisplaySignature(collapseMergedStatsValues(Object.values(mergedMap))).map(function(o) { return self.applyStatusOverrideToOrder(o); });
                     self.syncLinePayTransactionState();
                     self.doFilter();

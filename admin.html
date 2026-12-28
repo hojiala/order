@@ -577,6 +577,7 @@
                     batchSummary: null,
                     toastMsg: '', toastTimer: null,
                     closing: null,   // close-batch-20261228：結單進度 { done, total }，沒在結單時是 null
+                    cleaningMarks: false, // status-marks-clean-20261228：正在清 Firebase 舊記號
                     // ★ pos-linepay-inpage-qr-20261024：💚 LINE Pay 在 admin 上顯示 QR（不整頁跳到 LINE Pay）
                     adminQr: { show: false, state: '', orderId: '', transactionId: '', amount: 0, orderNo: '', url: '', error: '', openedAt: 0, elapsed: 0 },
                     printJobs: [], printJobsPanel: false, printJobsTimer: null, printJobsBusy: {}, printJobsError: '',
@@ -4655,6 +4656,77 @@
                     msg = "✅ 結單完成！共 " + total + " 張，辛苦了！";
                     if (futureCount > 0) msg += "（" + futureCount + " 筆未來預約訂單已保留）";
                     this.toast(msg);
+                    setTimeout(() => this.cleanOldStatusMarks(), 5000); // 先讓上面的提示顯示完
+                },
+                // status-marks-clean-20261228：結單完成後，清掉 Firebase 裡 7 天前的顯示狀態記號（display_status_overrides）。
+                //   這些記號以前只增不減，admin／POS／manage 每開一次就全部下載一遍，單越多每月下載量越大。
+                //   先向 PocketBase 查那幾天的單：還沒封存的單，記號一律留著（畫面和報表還要靠它顯示正確狀態）；
+                //   最近 7 天內改過的也留著。查詢或刪除失敗就停下來，下次結單再清。
+                async cleanOldStatusMarks() {
+                    if (this.cleaningMarks || this.ordersReadBackend === 'firebase') return 0;
+                    this.cleaningMarks = true;
+                    let removed = 0;
+                    try {
+                        const cutoffMs = Date.now() - 7 * 86400000;
+                        const c = new Date(cutoffMs);
+                        const cutoff = c.getFullYear() + '-' + ('0' + (c.getMonth() + 1)).slice(-2) + '-' + ('0' + c.getDate()).slice(-2);
+                        const marks = this.remoteStatusOverrides || {};
+                        // 一張單有 2～4 筆記號，只有「orders/日期/編號」那筆看得出取餐日期，所以先依訂單分組
+                        const groups = {};
+                        Object.keys(marks).forEach((key) => {
+                            const mark = marks[key];
+                            const id = mark && typeof mark === 'object' ? String(mark.orderId || '') : '';
+                            if (!id) return;
+                            const group = groups[id] || (groups[id] = { date: '', latest: 0, keys: [] });
+                            group.keys.push(key);
+                            group.latest = Math.max(group.latest, Number(mark.updatedAt) || Infinity);
+                            const hit = String(mark.rawKey || '').match(/^orders(?:_archive)?\/(\d{4}-\d{2}-\d{2})\//);
+                            if (hit && hit[1] > group.date) group.date = hit[1];
+                        });
+                        const byDate = {};
+                        Object.keys(groups).forEach((id) => {
+                            const group = groups[id];
+                            if (!group.date || group.date >= cutoff || group.latest >= cutoffMs) return;
+                            byDate[group.date] = (byDate[group.date] || []).concat(group);
+                        });
+                        const dates = Object.keys(byDate).sort();
+                        for (let i = 0; i < dates.length; i += 7) { // 平常只有 1 天；第一次會把以前累積的分批清完
+                            const batch = dates.slice(i, i + 7);
+                            const result = await listOrdersFromPocketBase({
+                                settings: this.settings, pocketBaseUrl: this.pocketBaseUrl, firebaseUser: auth.currentUser,
+                                sourcePage: 'admin', dateKeys: batch, perPage: 500, maxPages: 12, timeoutMs: 20000
+                            });
+                            if (!result || !result.ok) throw new Error((result && (result.message || result.reason)) || 'PocketBase read unavailable');
+                            const finished = {};
+                            const open = {};
+                            result.orders.forEach((order) => {
+                                const target = ['archived', 'cancelled'].includes(String(order.status || '').toLowerCase()) ? finished : open;
+                                this.statusOverrideRawKeys(order).forEach((raw) => { target[this.statusOverrideKeyFromRaw(raw)] = true; });
+                            });
+                            const updates = {};
+                            batch.forEach((date) => byDate[date].forEach((group) => {
+                                if (group.keys.some((key) => open[key])) return; // 還沒封存的單，整組留著
+                                group.keys.forEach((key) => {
+                                    const mark = (this.remoteStatusOverrides || {})[key];
+                                    if (!mark || mark.updatedAt !== marks[key].updatedAt) return; // 剛剛又被改過
+                                    if (mark.status === 'archived' || finished[key]) updates['integration_sync/display_status_overrides/' + key] = null;
+                                });
+                            }));
+                            if (Object.keys(updates).length) {
+                                await update(ref(db), updates);
+                                removed += Object.keys(updates).length;
+                            }
+                        }
+                        if (removed) {
+                            console.info('已清掉 Firebase 舊記號 ' + removed + ' 筆');
+                            this.toast('🧹 已清掉 Firebase 舊記號 ' + removed + ' 筆');
+                        }
+                    } catch (err) {
+                        console.warn('舊記號清理沒做完，下次結單再清：', err && err.message ? err.message : err);
+                    } finally {
+                        this.cleaningMarks = false;
+                    }
+                    return removed;
                 },
                 playAlert() {
                     this.alertSound.currentTime = 0;
