@@ -2109,16 +2109,22 @@
                 if(this.$set)this.$set(item,'img','');else item.img='';
             },
             syncPocketBaseOrder:function(orderId,orderData,sourcePage){
-                return writeOrderToPocketBase(orderId,orderData,{
-                    settings:this.settings,
-                    pocketBaseUrl:this.pocketBaseUrl,
-                    pocketBaseOrdersCollection:this.pocketBaseOrdersCollection,
+                var s=this;
+                var send=function(updateOnly){return writeOrderToPocketBase(orderId,orderData,{
+                    settings:s.settings,
+                    pocketBaseUrl:s.pocketBaseUrl,
+                    pocketBaseOrdersCollection:s.pocketBaseOrdersCollection,
                     sourcePage:sourcePage||'pos',
                     firebaseUser:auth.currentUser,
-                    allowPocketBaseUpdate:true,
+                    allowPocketBaseUpdate:updateOnly,
                     timeoutMs:8000,
                     secureTimeoutMs:10000
+                });};
+                return send(true).then(function(result){
+                    // close-missing-20261228：PocketBase 裡沒有這張單時，更新會回 not_found，但 result.ok 仍是 true，以前會誤以為已存好。改成補建一張
+                    return result&&result.action==='not_found'?send(false):result;
                 }).then(function(result){
+                    if(result&&result.action==='not_found')return {ok:false,message:'PocketBase 沒有這張單，也補建不了'};
                     if(result&&result.ok)console.info('PocketBase order sync:',result.action,result.id||orderId);
                     return result;
                 }).catch(function(e){

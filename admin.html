@@ -4565,12 +4565,15 @@
                         ]);
                         return archived;
                     }
-                    const result = await writeOrderToPocketBase(order.id, archived, {
+                    const options = {
                         settings: this.settings, pocketBaseUrl: this.pocketBaseUrl,
                         firebaseUser: auth.currentUser, sourcePage: 'admin_archive',
                         allowPocketBaseUpdate: true, timeoutMs: 8000, secureTimeoutMs: 10000
-                    });
-                    if (!result || !result.ok) throw Object.assign(new Error((result && (result.message || result.reason)) || 'PocketBase archive unavailable'), { status: result && result.error && result.error.status });
+                    };
+                    let result = await writeOrderToPocketBase(order.id, archived, options);
+                    // close-missing-20261228：PocketBase 裡沒有這張單時，更新會回 not_found，但 result.ok 仍是 true，以前會誤以為已存好。改成補建一張
+                    if (result && result.action === 'not_found') result = await writeOrderToPocketBase(order.id, archived, Object.assign({}, options, { allowPocketBaseUpdate: false }));
+                    if (!result || !result.ok || result.action === 'not_found') throw Object.assign(new Error((result && (result.message || result.reason)) || 'PocketBase archive unavailable'), { status: result && result.error && result.error.status });
                     return archived;
                 },
                 // close-batch-20261228：已存好的單一起從畫面移除（顯示覆寫合併成一筆寫入，清單只重畫一次）
