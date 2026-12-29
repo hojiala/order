@@ -2683,12 +2683,14 @@ body.lang-en .heard,body.lang-en .r-name,body.lang-en .step-box h2{word-break:no
     new RegExp('套餐[^單]{0,6}?(?:有|附|送|包|含|配|搭|多|是|會|給|換|選)[^單]{0,5}?' + SQ_WHAT),   // 套餐有什麼、套餐附什麼飲料、套餐可以換什麼
     /套餐[^單]{0,3}(?:內容|怎麼(?:算|配|搭|組|附))/,
     /(?:套餐.{0,8}單點|單點.{0,8}套餐).{0,8}(?:差|不同|不[1一]樣|分別|區別|貴|便宜|划算|劃算)/,   // 套餐跟單點差在哪、單點比較貴還是套餐比較貴
-    /(?:差|不同|不[1一]樣|分別|區別).{0,6}(?:套餐.{0,4}單點|單點.{0,4}套餐)/
+    /(?:差|不同|不[1一]樣|分別|區別).{0,6}(?:套餐.{0,4}單點|單點.{0,4}套餐)/,
+    new RegExp('[0-9]號餐?(?:的|是|會|有)?(?:附|送|搭配|搭|配)[^單]{0,3}' + SQ_WHAT)   // 六號餐有附什麼
   ];
   var SQ_YN_RES = [   // 要有「嗎、有沒有、？」才算在問
     /套餐[^單]{0,4}(?:有|附|送|含|配|搭)[^單]{0,3}(?:飲料|喝的)/,
     /套餐[^單]{0,5}(?:可以|能|可不可以|能不能)[^單]{0,3}(?:換|改|選)/
   ];
+  var SQ_CTX_YN_RE = /^(?:那|啊|請問|它|他)*(?:有沒有|有|會不會|會|是不是)?(?:附|送|含|有)?(?:飲料|喝的)(?:嗎|呢|啊)?$/;   // 問「套餐還是單點」→「有附飲料嗎？」
   var SQ_CTX_RE = new RegExp('^(?:那|啊|請問|它|他|裡面|就是|所以|是|會|可以|飲料|喝的|套餐)*(?:有|附|送|包含|含|配|搭|換|選)*(?:附|送|換|選|配)?' + SQ_WHAT + '(?:飲料|喝的|東西|可以選|可以換|選擇)*(?:嗎|呢|啊|呀)?$');
   var SQ_DIFF_RE = /^(?:那|啊|請問|這|這個|兩個|[12一二兩]個|有|有什麼|什麼|是|哪裡|在哪裡?)*(?:差在哪裡?|差別(?:在哪裡?|是什麼)?|差多少|不[1一]樣(?:在哪裡?|嗎)?|不同(?:在哪裡?)?|哪(?:1|一)?個比較(?:貴|便宜|划算|劃算|好))(?:嗎|呢|啊)?$/;
   var SQ_SKIP_RE = /什麼都|都可以|都好|都行|隨便|隨意|推薦|好吃|人氣|還有(?:什麼|哪些)|食材|內容物|成分|配料|內餡|過敏|會辣|辣不辣|多少錢|幾元|幾塊|多少元|什麼(?:料|肉|菜|醬|蛋|口味|餡)|裡面有(?:什麼|哪些)(?!飲料|喝的)|^(?:那)?你(?:們)?(?:要|的)/;
@@ -2699,6 +2701,8 @@ body.lang-en .heard,body.lang-en .r-name,body.lang-en .step-box h2{word-break:no
   function setsAll() { return Menu.active.filter(isSetItem); }
   function setsSaid(text) {   // 這一句說到哪幾份套餐 → { sets, word }；說的是沒有套餐的那種 → { sets: [], none: true }
     var n = setQText(text), all = setsAll(), out = [], push = function (it) { if (it && out.indexOf(it) === -1) out.push(it); };
+    var rg = /([1-9一二三四五六七八九])號?(?:到|至)([1-9一二三四五六七八九])號/.exec(n), dg = function (c) { return Number(c) || '一二三四五六七八九'.indexOf(c) + 1; };   // 一到九號套餐
+    if (rg) all.forEach(function (it) { var m = /^([0-9]+)號/.exec(norm(it.name)); if (m && Number(m[1]) >= dg(rg[1]) && Number(m[1]) <= dg(rg[2])) push(it); });
     (n.match(/[0-9]{1,2}(?=號)/g) || []).forEach(function (d) { all.forEach(function (it) { if (norm(it.name).indexOf(d + '號') === 0) push(it); }); });
     var hits = transcriptDishes(text, true).filter(function (h) { return !isDrinkItem(h.item); });
     if (!/[0-9]號/.test(n)) hits.forEach(function (h) { all.forEach(function (it) { if (familyKey(it.name) === familyKey(h.item.name)) push(it); }); });
@@ -2751,8 +2755,8 @@ body.lang-en .heard,body.lang-en .r-name,body.lang-en .step-box h2{word-break:no
     var raw = toTrad(String(u || '')), n = setQText(u), la = String(Session.askedText || '');
     if (n.length < 2 || SQ_SKIP_RE.test(n)) return null;
     var yn = /[?？]/.test(raw) || /嗎|呢$|有沒有|是不是|會不會|可不可以|能不能/.test(n), kindAsk = KIND_ASK_RE.test(la), drinkAsk = /套餐飲料要什麼/.test(la);
-    var info = SQ_RES.some(function (r) { return r.test(n); }) || (yn && SQ_YN_RES.some(function (r) { return r.test(n); })) || (kindAsk && (SQ_CTX_RE.test(n) || SQ_DIFF_RE.test(n)));
-    var list = new RegExp('(?:飲料|喝的).{0,6}' + SQ_WHAT + '|' + SQ_WHAT + '(?:飲料|喝的)').test(n) || new RegExp('套餐[^單]{0,4}(?:可以|能)?(?:換|選)' + SQ_WHAT).test(n);
+    var info = SQ_RES.some(function (r) { return r.test(n); }) || (yn && SQ_YN_RES.some(function (r) { return r.test(n); })) || (kindAsk && (SQ_CTX_RE.test(n) || SQ_DIFF_RE.test(n) || (yn && SQ_CTX_YN_RE.test(n))));
+    var list = !new RegExp('(?:附|送|包|含).{0,3}' + SQ_WHAT).test(n) && (new RegExp('(?:飲料|喝的).{0,6}' + SQ_WHAT + '|' + SQ_WHAT + '(?:飲料|喝的)').test(n) || new RegExp('套餐[^單]{0,4}(?:可以|能)?(?:換|選)' + SQ_WHAT).test(n));   // 問有哪些飲料可以選（「附什麼飲料」不用念一長串）
     if (!info && drinkAsk && (SQ_CTX_RE.test(n) || SQ_CTX_RE.test(n.replace(/^(飲料|喝的)(?=飲料|喝的)/, '')))) list = true;   // 問「套餐飲料要什麼？」→「有什麼？」「飲料。飲料有什麼？」
     else if (!info) return null;
     if (lineDishes(u).some(function (h) { return isDrinkItem(h.item); })) return null;   // 「套餐可以換紅茶嗎」是要換飲料，不是在問
@@ -2765,7 +2769,10 @@ body.lang-en .heard,body.lang-en .r-name,body.lang-en .step-box h2{word-break:no
     if (info) say = gs.map(function (g) { return (named || !its.length ? setLabel(g.sets, sd.word) : '') + '套餐' + g.text; }).join('；');
     if (list && gs.length === 1) say += (say ? '。飲料有' : '有') + setDrinkNames(gs[0].sets[0]);
     if (!say) return null;
-    return { u: u, key: Log.turn, sets: its, info: info, say: say, pure: !SQ_ORDER_RE.test(n.replace(/^(?:你好|不好意思|那個|那|嗯|呃|欸|啊|喔)*(?:我(?:想|要|想要)?)?(?:請問|想請問|問)(?:1下|一下)?/, '')) };
+    var cl = kindLine(showTypos(u) || u).split(/[，,。．.、；;！!？?\s]+/).map(norm).filter(Boolean), qi = -1;
+    cl.forEach(function (c, i) { if (qi < 0 && new RegExp(SQ_WHAT).test(c)) qi = i; });
+    var both = list && qi > 0 && !/套餐|[0-9]號/.test(cl[qi]) && cl.slice(0, qi).some(function (c) { return /套餐|[0-9]號/.test(c); });   // 「六號套餐，請問有什麼飲料？」：點了，也在問
+    return { u: u, key: Log.turn, sets: its, info: info, list: list, say: say, pure: !both && !SQ_ORDER_RE.test(n.replace(/^(?:你好|不好意思|那個|那|嗯|呃|欸|啊|喔)*(?:我(?:想|要|想要)?)?(?:請問|想請問|問)(?:1下|一下)?/, '')) };
   }
   function setTailAsk() {   // 剛剛問到一半的那一題，回答完再問一次
     var m = /[^。！!？?；]*[？?]\s*$/.exec(toTrad(String(Session.askedText || ''))), t = m ? m[0].trim() : '';
@@ -2781,11 +2788,12 @@ body.lang-en .heard,body.lang-en .r-name,body.lang-en .step-box h2{word-break:no
     if (!q) return;
     var tl = setTailAsk();
     q.tail = tl.t; q.tailId = tl.id;
-    Session.setAsk = q;
+    Session.setAsk = q; setAskKeep(q);
     Log.add('system', '客人在問套餐附什麼：平板照菜單回答，點餐員只照念「' + speakNums(q.say) + '」');
   }
+  function setAskKeep(q) { Session.setAskLast = { turn: Log.turn, keys: q.sets.map(function (it) { return familyKey(it.name); }) }; }   // 剛剛問的是哪一份（接著說「好，我要一個」）
   function setTalkKind(t) {   // 點餐員說的是哪一種：'num'（大杯奶茶、補差價）、'five'（飲料折幾元）；都沒說或兩種都說 → ''
-    var a = norm(toTrad(String(t || ''))), five = /飲料.{0,2}(?:折|減|便宜)[0-9五]+元|折[0-9五]+元/.test(a), num = /補差價|(?:附|有|送)[1一]?杯?大杯.{0,4}奶茶/.test(a);
+    var a = norm(toTrad(String(t || ''))), five = /飲料.{0,2}(?:折|減|便宜)[0-9五]+元|折[0-9五]+元/.test(a), num = /補差價|(?:附|送)[1一]?杯?大杯.{0,4}奶茶.{0,4}(?:可以|能)換/.test(a);   // 「附大杯奶茶，去冰」可能只是在念客人點的：不算
     return five === num ? '' : five ? 'five' : 'num';
   }
   function setKindOf(list) {   // 這幾份套餐應該是哪一種；混在一起 → ''
@@ -2793,13 +2801,15 @@ body.lang-en .heard,body.lang-en .r-name,body.lang-en .step-box h2{word-break:no
     return ks.length === 1 ? ks[0] : '';
   }
   function setAskRight(q) {   // 點餐員自己已經說對了
-    var k = setTalkKind(Session.agentText);
-    return q.info && !!k && k === setKindOf(q.sets);
+    var k = setTalkKind(Session.agentText), a = norm(toTrad(String(Session.agentText || '')));
+    if (k && k !== setKindOf(q.sets)) return false;
+    if (q.info && !k) return false;
+    return !q.list || (q.sets.length ? setDrinkNames(q.sets[0]).split('、').filter(function (x) { return a.indexOf(norm(x)) !== -1; }).length >= 3 : true);
   }
   function setAskCheck() {   // 點餐員要自己回答 → 停下來，平板給那一句
     var q = setAskOpen();
     if (!Session.active || !Session.responseActive || Session.cutOff || Session.pendingFollowup || Session.finishing || Session.doneWanted || (Session.turnTools || []).length || isEn()) return;
-    if (q && !q.cut && q.pure && !Session.respFollow) { if (setAskRight(q)) return; q.cut = true; stopAgentTalk(); return; }
+    if (q && !q.cut && q.pure && !Session.respFollow) { if (setAskRight(q)) return; q.cut = true; stopAgentTalk(); setAskWatch(q); return; }
     // 沒聽出客人在問（或點餐員自己提起），但把兩種說反了
     if ((Session.respFollow && Session.lastResp && Session.lastResp.say) || Session.setTalkDone === Log.turn) return;
     var k = setTalkKind(Session.agentText);
@@ -2813,12 +2823,19 @@ body.lang-en .heard,body.lang-en .r-name,body.lang-en .step-box h2{word-break:no
     var say = setGroups(its).map(function (g) { return setLabel(g.sets, '') + '套餐' + g.text; }).join('；'), tl = setTailAsk();
     Log.add('system', '點餐員把套餐附的飲料說反了（「' + toTrad(String(Session.agentText)).slice(0, 40) + '」）：先停下來，改說「' + speakNums(say) + '」');
     Session.setAsk = { u: Session.userLine, key: Log.turn, sets: its, info: true, say: say, pure: q ? q.pure : false, cut: true, tail: tl.t, tailId: tl.id };
-    stopAgentTalk();
+    stopAgentTalk(); setAskWatch(Session.setAsk);
+  }
+  function setAskWatch(q) {   // 停下來之後 xAI 一直沒回報結束 → 1.5 秒後照樣回答，不能沒聲音
+    clearTimer('setAsk');
+    Session.timers.setAsk = later(1500, function () {
+      if (Session.setAsk !== q || q.said || q.key !== Log.turn || !Session.active || Session.userSpeaking || Session.finishing || Session.pendingFollowup) return;
+      Log.add('system', '停下來 1.5 秒了，xAI 還沒回報結束：平板直接請點餐員回答');
+      Session.responseActive = false; setAskAfter();
+    });
   }
   function setAskLine(q, nx) {   // 要點餐員照念的那一句（後面接著原本要問的）
     var tail = nx && (nx.sayQ || nx.say) ? String(nx.sayQ || nx.say) : q.tail || '', say = q.say + '。' + tail, sq = speakNums(say);
     q.said = true;
-    Session.setAskLast = { turn: Log.turn, keys: q.sets.map(function (it) { return familyKey(it.name); }) };
     return { say: say, sayQ: sq, sayAsk: !!tail, askLineId: nx ? nx.askLineId || 0 : tail ? q.tailId || 0 : 0,
       instructions: '你是早餐店的點餐員。顧客在問套餐附什麼，系統已經照菜單寫好回答。現在只說這一句，一個字都不要改，不要多說別的話，也不要呼叫工具：「' + sq + '」' };
   }
@@ -2849,6 +2866,7 @@ body.lang-en .heard,body.lang-en .r-name,body.lang-en .step-box h2{word-break:no
   function setAskKind(name) {   // 問完「六號套餐有什麼」接著說「好，我要一個」→ 就是那份套餐，不再問套餐還是單點
     var a = Session.setAskLast, u = setQText(Session.userLine);
     if (!a || !a.keys.length || Log.turn - a.turn < 1 || Log.turn - a.turn > 2 || !u || KIND_WORD_RE.test(u) || SET_NO_RE.test(u) || KIND_ASK_RE.test(String(Session.askedText || ''))) return '';
+    if (!SQ_ORDER_RE.test(u) && !/(?:這|那)(?:1|一)?(?:個|份)/.test(u) && !lineDishes(Session.userLine).some(function (h) { return isDrinkItem(h.item); })) return '';   // 只說「好」：可能只是聽到了，照平常問
     var f = findDish(String(name || ''), '套餐');
     return f && f.item && a.keys.indexOf(familyKey(f.item.name)) !== -1 && setsAll().some(function (it) { return familyKey(it.name) === familyKey(f.item.name); }) ? '套餐' : '';
   }
