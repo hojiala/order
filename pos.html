@@ -867,6 +867,7 @@
       <div>
         <h3>{{ activeItem.name }}</h3>
         <p class="editor-modal-sub">加料與備註設定</p>
+        <p v-if="tempGoneDrink" data-gone-drink class="editor-modal-sub" style="color:#b91c1c;font-weight:800">⚠ {{ tempGoneDrink }} 已下架：先保留客人原本點的，要換就直接按別的飲料</p>
       </div>
       <button class="editor-close" @click="activeItem=null;editingCartIdx=-1">&#215;</button>
     </div>
@@ -1402,7 +1403,7 @@
                 orderSearch:"",
                 showBatchPrint:false,batchPrintFrom:"",batchPrintTo:"",batchPrinting:false,batchPrintProgress:"",batchSummary:null,
                 qtyPad:null,// ★ pos-qty-input-20261019：數字鍵盤（null＝關閉）
-                activeItem:null,tempQty:1,tempNote:"",tempDrinkNote:"",tempShowDrinkNote:false,tempSels:[],tempOG:{},tempPosExtras:[],tempComboSize:{},tempDrinkAddons:[],
+                activeItem:null,tempQty:1,tempNote:"",tempDrinkNote:"",tempShowDrinkNote:false,tempSels:[],tempOG:{},tempPosExtras:[],tempComboSize:{},tempDrinkAddons:[],tempGoneDrink:"",
                 toastMsg:"",toastTimer:null,lastOrderId:null,
                 printJobs:[],printJobsPanel:false,printJobsTimer:null,printJobsBusy:{},printJobsError:"",
                 voicemailTexts:{},   // phone-voicemail-pos-20261128：{ <電話單編號>: { state: loading／ok／missing, text } }
@@ -2015,6 +2016,7 @@
                     }
                     var desired=String(raw||'').trim();
                     var choiceIndex=desired?choices.findIndex(function(choice){return String(choice&&choice.name||'')===desired;}):Math.max(0,Number(group&&group.defaultIdx)||0);
+                    if((choiceIndex<0||!choices[choiceIndex])&&group&&group.pricing==='mealUpgrade')throw new Error('餐點「'+item.name+'」的套餐飲料「'+(desired||group.groupName)+'」目前沒有上架，請改用手動點這一份');   // set-drink-onoff-20261231
                     if(choiceIndex<0||!choices[choiceIndex])throw new Error('餐點「'+item.name+'」的選項「'+(desired||group.groupName)+'」已不存在');
                     optionSelections[group.groupName]=String(choices[choiceIndex].name||'');
                     addChoice(group,choices[choiceIndex],choiceIndex);
@@ -8912,6 +8914,7 @@
                 if((item.optionGroups&&item.optionGroups.length)||(item.options&&item.options.length))this.openDetail(item);else this.quickAdd(item);
             },
             openDetail:function(item){
+                this.tempGoneDrink="";   // set-drink-onoff-20261231
                 this.activeItem=item;this.tempQty=1;this.tempNote="";this.tempDrinkNote="";this.tempShowDrinkNote=false;this.tempSels=[];this.tempPosExtras=[];this.tempDrinkAddons=[];this.editingCartIdx=-1;
                 var og={};(item.optionGroups||[]).forEach(function(g,gi){og[gi]=g.type==='checkbox'?[]:g.defaultIdx||0;});this.tempOG=og;
                 this.initTempComboSizes(item);
@@ -8967,11 +8970,26 @@
                 // 恢復選項群組選擇
                 var og={};
                 (menuItem.optionGroups||[]).forEach(function(g,gi){og[gi]=g.type==='checkbox'?[]:g.defaultIdx||0;});
+                // ★ set-drink-onoff-20261231：照「選項名稱」還原，不看第幾個（套餐飲料下架、改順序以後位置會變，照舊位置會跳成別的飲料）
+                //   原本點的飲料現在下架了 → 這個視窗補回原本那一杯，店員只改別的再按「套用」，客人的飲料不會被換掉
+                var editItem=menuItem,goneDrink='';
+                var addGoneDrink=function(gi,name,price){
+                    if(editItem===menuItem)editItem=Object.assign({},menuItem,{optionGroups:(menuItem.optionGroups||[]).slice()});
+                    var g=editItem.optionGroups[gi],choices=(g.choices||[]).concat([{name:name,price:Math.max(0,Number(price)||0)}]);
+                    editItem.optionGroups[gi]=Object.assign({},g,{choices:choices});
+                    goneDrink=name;
+                    return choices.length-1;
+                };
                 (cartItem.optionGroupSelections||[]).forEach(function(sel){
                     (menuItem.optionGroups||[]).forEach(function(g,gi){
-                        if(g.groupName===sel.groupName)og[gi]=sel.idx;
-                    });
-                });
+                        if(g.groupName!==sel.groupName)return;
+                        var want=String(sel&&sel.name||'').trim();
+                        var ci=want?(g.choices||[]).findIndex(function(c){return String(c&&c.name||'').trim()===want;}):-1;
+                        if(ci>=0)og[gi]=ci;
+                        else if(this.isComboDrinkGroup(g)&&this.splitDrinkName(want).size)og[gi]=addGoneDrink(gi,want,sel.price);
+                        else og[gi]=sel.idx;
+                    }.bind(this));
+                }.bind(this));
                 // ★ phone-edit-price-sync-20261015：電話單的單點飲料（AI／電話 POS 建立）只有 size／temp 欄位、沒有 optionGroupSelections，
                 //   以前開視窗會回到預設（中杯／去冰）→ 客人說「冰的」、電話 POS 選了大杯，按「套用」後變成 中杯／去冰
                 (function(){
@@ -9003,7 +9021,7 @@
                         if(!restoreSize&&/^(?:大杯|中杯|小杯)$/.test(part)){restoreSize=part;return;}
                         if(/^(?:去冰|少冰|微冰|正常冰|冰|溫|熱|常溫)$/.test(part)){if(!restoreTemp)restoreTemp=part;return;}
                         if(/^(?:補差價|飲料加購)\s*\$?\s*\d+$/.test(part)||/(?:套餐飲料|搭配飲料折\s*5\s*元)/.test(part))return;
-                        if(!restoreDrink&&/(?:茶|咖啡|豆漿|可可|果汁|飲料)/.test(part))restoreDrink=part;
+                        if(!restoreDrink&&/(?:茶|咖啡|豆漿|可可|汁|飲料)/.test(part))restoreDrink=part;
                     });
                     var self=this;
                     (menuItem.optionGroups||[]).forEach(function(g,gi){
@@ -9015,12 +9033,27 @@
                         }
                         if(!g||String(g.pricing||'')!=='mealUpgrade'||!restoreDrink)return;
                         var fallback=-1,matched=-1;
+                        // ★ set-drink-onoff-20261231：清單裡有同名的就只看同名的；菜單有這種飲料、這份套餐現在沒有＝下架，不可以拿名字裡有它的來頂（豆漿 → 紅茶豆漿）
+                        var drinkKeys=function(v){
+                            return [v,String(v||'').replace(/[（(]無[^）)]*[）)]/g,'')].map(function(x){return self.normalizeMenuNameForMatch(x).replace(/^錫蘭/,'');}).filter(Boolean);
+                        };
+                        var sameDrink=function(v){var want=drinkKeys(restoreDrink);return drinkKeys(v).some(function(k){return want.indexOf(k)!==-1;});};
+                        var hasExact=(g.choices||[]).some(function(choice){return sameDrink(self.splitDrinkName(choice&&choice.name).base);});
+                        var isGone=!hasExact&&(self.menu||[]).some(function(m){return m&&(sameDrink(m.name)||sameDrink(m.shortName)||sameDrink(m.printName));});
                         (g.choices||[]).forEach(function(choice,ci){
                             var parsed=self.splitDrinkName(choice&&choice.name);
-                            if(!self.isMenuNameEquivalent(parsed.base,restoreDrink))return;
+                            if(isGone||(hasExact&&!sameDrink(parsed.base))||!self.isMenuNameEquivalent(parsed.base,restoreDrink))return;
                             if(fallback<0)fallback=ci;
                             if((!restoreSize||parsed.size===restoreSize)&&matched<0)matched=ci;
                         });
+                        if(matched<0&&self.isComboDrinkGroup(g)&&(isGone||(hasExact&&fallback>=0&&/^(?:中杯|大杯)$/.test(restoreSize)))){   // set-drink-onoff-20261231：這種飲料（或這個杯型）下架了 → 補回客人原本那一杯
+                            if(goneDrink)return;// 前面照選項名稱已經補回
+                            var goneBase=Number(g.baseValue)||0,gonePrice=Number(cartItem.comboDrinkFullPrice)||0;
+                            if(!(gonePrice>0))gonePrice=goneBase+(Number(cartItem.comboDrinkSurcharge)||0);
+                            var goneName=fallback>=0?self.splitDrinkName(g.choices[fallback].name).base:restoreDrink;
+                            og[gi]=addGoneDrink(gi,goneName+'('+(restoreSize||self.defaultComboSize(g)||'大杯')+')',gonePrice);
+                            return;
+                        }
                         if(matched>=0||fallback>=0)og[gi]=matched>=0?matched:fallback;
                     });
                 }
@@ -9049,8 +9082,10 @@
                         if(none>=0)og[gi]=none;
                     });
                 })();
+                if(editItem!==menuItem)this.activeItem=editItem;   // set-drink-onoff-20261231
                 this.tempOG=og;
-                this.initTempComboSizes(menuItem, cartItem);
+                this.initTempComboSizes(editItem, cartItem);
+                this.tempGoneDrink=goneDrink;
             },
             toggleTempSel:function(opt){
                 var i=this.tempSels.indexOf(opt);
@@ -9139,12 +9174,19 @@
                     });
                 }
                 if(ci>=0)this.tempOG[gi]=ci;
+                this.showRealComboSize(gi,grp,ci);
+            },
+            // set-drink-onoff-20261231：只有一種杯型下架時，以前畫面亮「大杯」、送出去卻是中杯 → 亮真的選到的杯型
+            showRealComboSize:function(gi,grp,ci){
+                var real=ci>=0?this.splitDrinkName(((grp.choices||[])[ci]||{}).name).size:'';
+                if(real)this.tempComboSize[gi]=real;
             },
             setComboDrinkBase:function(gi,grp,base){
                 var prevBase=String(this.selectedComboBase(gi,grp)||'').trim();
                 var size=this.currentComboSize(gi,grp);
                 var ci=this.findComboChoiceIdx(grp,base,size);
                 if(ci>=0)this.tempOG[gi]=ci;
+                this.showRealComboSize(gi,grp,ci);   // set-drink-onoff-20261231
                 // ★ 20261007：換成另一種飲料時，飲料加料一律清空（美式選了加糖 → 換鮮奶咖啡，不可沿用加糖）
                 if(ci>=0&&prevBase!==String(base||'').trim()){this.tempDrinkAddons=[];return;}
                 // 切換飲料後，剔除新飲料沒有的加料（例：紅茶沒有加奶）
