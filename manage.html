@@ -387,6 +387,19 @@
             .chart-canvas-sm { height: 240px; }
             input, select, textarea, button { max-width: 100%; }
         }
+        /* manage-item-sales-20270101：品項銷量表（標題和搜尋合計固定在上下，中間捲動） */
+        .item-sales { max-height: 420px; overflow-y: auto; -webkit-overflow-scrolling: touch; border: 1px solid #334155; border-radius: .5rem; }
+        .item-sales table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+        .item-sales th, .item-sales td { width: 17%; padding: .5rem .75rem .5rem .25rem; text-align: right; white-space: nowrap; color: #cbd5e1; font-variant-numeric: tabular-nums; }
+        .item-sales th:first-child, .item-sales td:first-child { width: auto; padding-left: .75rem; text-align: left; white-space: normal; word-break: break-word; }
+        .item-sales th, .item-sales tfoot td { position: -webkit-sticky; position: sticky; z-index: 1; background: #334155; }
+        .item-sales th { top: 0; font-size: 12px; color: #94a3b8; }
+        .item-sales tfoot td { bottom: 0; font-weight: 700; color: #fff; }
+        .item-sales tbody td { border-top: 1px solid rgba(51, 65, 85, .7); }
+        .item-sales tbody tr:hover td { background: rgba(51, 65, 85, .35); }
+        .item-sales tbody td:first-child { color: #fff; font-weight: 700; }
+        .item-sales td:last-child { color: #fb923c; font-weight: 700; }
+        .item-sales tbody td.is-zero { color: #64748b; font-weight: 400; }
         /* menu-availability-schedule-20261011：自動上下架排程（自帶樣式，不依賴裁切過的 tailwind.min.css） */
         .mas-subtab-on { background: #e11d48; color: #fff; }
         .mas-panel { max-width: 72rem; color: #e2e8f0; }
@@ -1202,6 +1215,38 @@
                         <div class="bg-slate-900/60 rounded-xl border border-slate-700 p-4">
                             <p class="text-white font-bold mb-3">熱門品項 Top 10 柱狀圖</p>
                             <div id="report-top-items-chart" class="chart-canvas chart-canvas-sm"></div>
+                        </div>
+                        <!-- manage-item-sales-20270101：品項銷量（全部品項，單點／套餐分開） -->
+                        <div v-if="statsSubTab==='reports'" data-item-sales class="bg-slate-900/60 rounded-xl border border-slate-700 p-4 xl:col-span-2">
+                            <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+                                <div>
+                                    <p class="text-white font-bold">品項銷量</p>
+                                    <p class="text-slate-400 text-xs mt-1" data-item-sales-count>{{ statsLoading ? '載入中...' : (itemSalesSearch ? '找到' : '共') + ' ' + itemSalesRows.length + ' 種' }}</p>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+                                    <label class="relative flex-1 min-w-[220px] sm:w-80">
+                                        <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-sm">🔎</span>
+                                        <input v-model.trim="itemSalesSearch" type="search" placeholder="搜尋品項，例如：貝果" data-item-sales-search
+                                            class="w-full bg-slate-700 border border-slate-600 rounded-lg pl-9 pr-3 py-2 text-white text-sm placeholder-slate-400 focus:outline-none focus:border-orange-500">
+                                    </label>
+                                </div>
+                            </div>
+                            <div v-if="itemSalesRows.length" class="item-sales">
+                                <table>
+                                    <thead><tr><th>品項</th><th>單點</th><th>套餐</th><th>合計</th></tr></thead>
+                                    <tbody>
+                                        <tr v-for="row in itemSalesRows" :key="row.id">
+                                            <td>{{ row.name }}</td>
+                                            <td :class="{ 'is-zero': !row.single }">{{ row.single }}</td>
+                                            <td :class="{ 'is-zero': !row.set }">{{ row.set }}</td>
+                                            <td :class="{ 'is-zero': !row.total }">{{ row.total }}</td>
+                                        </tr>
+                                    </tbody>
+                                    <tfoot v-if="itemSalesSearch"><tr><td>{{ itemSalesRows.length }} 種合計</td><td>{{ itemSalesSum.single }}</td><td>{{ itemSalesSum.set }}</td><td>{{ itemSalesSum.total }}</td></tr></tfoot>
+                                </table>
+                            </div>
+                            <p v-else class="text-center text-slate-500 text-sm py-6">{{ statsLoading ? '載入中...' : itemSalesSearch ? '找不到「' + itemSalesSearch + '」' : '此時段無訂單紀錄' }}</p>
+                            <p class="text-slate-400 text-xs mt-2">取消的訂單不算。飲料的「套餐」是套餐附的那一杯。加蛋、加起司這類加料不算。電話單的簡稱照別名字典算進同一道（紅茶＝錫蘭紅茶）。</p>
                         </div>
                         <div class="bg-slate-900/60 rounded-xl border border-slate-700 p-4 xl:col-span-2">
                             <p class="text-white font-bold mb-3">外帶 / 內用 / 電話 / 線上 / LIFF / 掃碼 / 桌邊 / 語音 / DM 來源比較圖</p>
@@ -4151,6 +4196,7 @@ window._resetCountUp = function() {
                 statsOrders: [], statsLoading: false, allOrdersCache: null,
                 statsFromFallback: false, // manage-stats-20261228：目前的數字來自 Firebase 備援
                 statsSearch: '',
+                itemSalesSearch: '',   // manage-item-sales-20270101：品項銷量的搜尋
                 remoteStatusOverrides: {},
                 statsStatusUnsubs: [], statsStatusRefreshTimer: null,
                 statsSortKey: 'timestamp', statsSortDir: -1,
@@ -4587,6 +4633,85 @@ window._resetCountUp = function() {
                         return this.isLinePayOrder(o) && this.getLinePayState(o) === 'failed';
                     }.bind(this))
                     .reduce(function(s, o) { return s + (Number(this.getOrderTotalValue(o)) || 0); }.bind(this), 0);
+            },
+            // ── manage-item-sales-20270101：品項銷量 ──
+            //   套餐、單點照菜單的命名規則配成同一道（XX套餐／XX、單點-XX、XX單點），換季新品不用改程式
+            itemSalesIndex: function() {   // 菜單＋別名字典 → 每個品名算在哪一列
+                var self = this, key = this.itemSalesKey, groups = {}, count = 0, aliases = this.settings && (this.settings.menu_alias || this.settings.menuAlias);
+                var index = { rows: {}, rowOf: {}, alias: {}, byOfficial: {}, cache: {} };
+                (Array.isArray(this.menuItems) ? this.menuItems : []).forEach(function(m) {
+                    var name = String(m && m.name || '').trim();
+                    if (!name) return;
+                    var p = self.itemSalesSplit(name), g = groups[p.loose] || (groups[p.loose] = { list: [], marked: {} });
+                    g.list.push({ p: p, name: name, active: m.active !== false });
+                    if (p.full !== p.loose) g.marked[p.full] = true;
+                });
+                Object.keys(groups).forEach(function(loose) {
+                    var one = Object.keys(groups[loose].marked).length <= 1;   // 名稱只差一種括號，例如 (有蛋+有肉) → 同一道；兩種以上（大杯、中杯）各自一列
+                    groups[loose].list.forEach(function(x) {
+                        var id = one ? loose : x.p.full;
+                        var row = index.rows[id] || (index.rows[id] = { name: '', fromSet: false, order: count++, active: false, names: [] });
+                        if (!row.name || (row.fromSet && x.p.kind !== '套餐')) { row.name = x.p.name; row.fromSet = x.p.kind === '套餐'; }
+                        if (x.active) row.active = true;
+                        if (row.names.indexOf(x.name) === -1) row.names.push(x.name);
+                        index.rowOf[x.p.full] = id;
+                        if (one) index.rowOf[loose] = id;
+                    });
+                });
+                this.normalizeMenuAliasRows(aliases || []).forEach(function(r) { index.alias[key(r.alias)] = key(r.official); });
+                Object.keys(index.rows).forEach(function(id) {   // 電話單用的名稱（錫蘭紅茶 → 紅茶）反過來找菜單上是哪一道
+                    index.rows[id].names.forEach(function(name) {
+                        [name, self.itemSalesSplit(name).name].forEach(function(v) {
+                            var official = index.alias[key(v)];
+                            if (official) (index.byOfficial[official] || (index.byOfficial[official] = {}))[id] = true;
+                        });
+                    });
+                });
+                return index;
+            },
+            itemSalesAll: function() {   // 每一道賣了幾個，由多到少；菜單上架中、這段時間沒賣的排最後（搜尋才會出現）
+                var self = this, index = this.itemSalesIndex, rows = {};
+                var toRaw = (typeof Vue !== 'undefined' && Vue && typeof Vue.toRaw === 'function') ? Vue.toRaw : function(v) { return v; };
+                var add = function(name, kind, qty) {
+                    var id = self.itemSalesRowId(index, name), menu = index.rows[id];
+                    var row = rows[id] || (rows[id] = { id: id, name: menu ? menu.name : self.itemSalesSplit(name).name, order: menu ? menu.order : 99999, names: menu ? menu.names.slice() : [], single: 0, set: 0, total: 0 });
+                    if (row.names.indexOf(name) === -1) row.names.push(name);
+                    row[kind === '套餐' ? 'set' : 'single'] += qty;
+                    row.total += qty;
+                };
+                (this.statsOrders || []).forEach(function(o) {
+                    if (!o || !o.status || self.isStatsOrderCancelled(o)) return;
+                    var order = toRaw(o);
+                    (Array.isArray(order.items) ? order.items : []).forEach(function(item, i) {
+                        var name = self.getDetailItemName(item);
+                        if (!name || /^\d+$/.test(name)) return;   // 純數字（1、5、10…）是食材加點的金額鍵，不是餐點
+                        var qty = self.getDetailItemQty(item);
+                        if (self.isDetailComboDrinkLine(item)) { add(name, '套餐', qty); return; }   // 電話單：套餐飲料自己一行
+                        var drink = self.itemSalesSetDrink(item);
+                        var kind = self.itemSalesSplit(name).kind || (item.isCombo || drink ? '套餐' : '單點');
+                        add(name, kind, qty);
+                        if (kind === '套餐' && drink && !self.findComboDrinkSibling(order, item, i)) add(drink, '套餐', qty);   // 其他來源：飲料寫在套餐裡
+                    });
+                });
+                Object.keys(index.rows).forEach(function(id) {
+                    var menu = index.rows[id];
+                    if (menu.active && !rows[id] && !/^\d+$/.test(menu.name)) rows[id] = { id: id, name: menu.name, order: menu.order, names: menu.names, single: 0, set: 0, total: 0 };
+                });
+                return Object.keys(rows).map(function(id) {
+                    var row = rows[id];
+                    row.text = self.itemSalesKey([row.name, id].concat(row.names).join('|'));
+                    return row;
+                }).sort(function(a, b) { return b.total - a.total || a.order - b.order || (a.name < b.name ? -1 : 1); });
+            },
+            itemSalesRows: function() {
+                var q = this.itemSalesKey(this.itemSalesSearch);
+                return this.itemSalesAll.filter(function(row) { return q ? row.text.indexOf(q) !== -1 : row.total > 0; });
+            },
+            itemSalesSum: function() {
+                return this.itemSalesRows.reduce(function(sum, row) {
+                    sum.single += row.single; sum.set += row.set; sum.total += row.total;
+                    return sum;
+                }, { single: 0, set: 0, total: 0 });
             },
             statsFilteredOrders: function() {
                 var keyword = String(this.statsSearch || '').trim().toLowerCase();
@@ -11255,6 +11380,47 @@ window._resetCountUp = function() {
                 report.top_items.items = Object.keys(topItemsMap).map(function(name) { return topItemsMap[name]; }).sort(function(a, b) { if (b.qty !== a.qty) return b.qty - a.qty; return b.amount - a.amount; }).slice(0, 10);
                 report.channel_compare.items = channelOrder.map(function(name) { return { name: name, value: channelMap[name] || 0 }; });
                 return report;
+            },
+            // ── manage-item-sales-20270101：品項銷量 ──
+            itemSalesKey: function(v) {
+                return String(v === undefined || v === null ? '' : v).replace(/[\s\u3000]+/g, '').replace(/\uFF08/g, '(').replace(/\uFF09/g, ')').toLowerCase();
+            },
+            itemSalesSplit: function(raw) {   // 品名 → { kind 套餐／單點／沒寫, name 去掉套餐單點的名稱, full、loose 比對用（留括號、不留括號） }
+                var name = String(raw || '').trim(), kind = '';
+                name = name.replace(/^單點\s*[-－]?\s*(?=.)/, function() { kind = '單點'; return ''; });
+                name = name.replace(/(.)\s*[-－]?\s*(套餐|單點)(?=$|[(（])/, function(m, head, word) { kind = word; return head; });
+                var k = this.itemSalesKey(name).replace(/\(([^()])\)/g, '$1').replace(/[-－]/g, '');   // (鮮)、(燒) 是名稱的一部分；蘑菇-里肌＝蘑菇里肌
+                var loose = k.replace(/\([^()]*\)/g, '') || k, full = k;
+                if (/鐵板麵/.test(k)) {   // 鐵板麵名稱裡的「里肌」「肉醬」只是寫法不同，差別是有沒有蛋和肉（和語音點餐同一條規則）
+                    full = loose = loose.replace(/里肌|肉醬|有蛋有肉|無蛋無肉/g, '') + (/無蛋|無肉/.test(k) || !/里肌|有蛋|有肉/.test(k) ? '|無蛋無肉' : '|有蛋有肉');
+                }
+                return { kind: kind, name: name, full: full.replace(/(.)餐$/, '$1'), loose: loose.replace(/(.)餐$/, '$1') };
+            },
+            itemSalesRowId: function(index, name) {   // 菜單上的名稱 → 別名字典 → 都沒有就自己一列，不猜
+                if (index.cache[name]) return index.cache[name];
+                var self = this, key = this.itemSalesKey(name), official = index.alias[key] || key;
+                var onMenu = function(v) { return index.rowOf[self.itemSalesSplit(v).full] || ''; };
+                var id = onMenu(name) || onMenu(official), ids;
+                if (!id) {
+                    ids = Object.keys(index.byOfficial[official] || {});
+                    id = ids.length === 1 ? ids[0] : this.itemSalesSplit(name).full;
+                }
+                index.cache[name] = id;
+                return id;
+            },
+            itemSalesSetDrink: function(item) {   // 套餐裡寫的飲料名稱；沒有就是空字串
+                var self = this, drink = '';
+                (Array.isArray(item.optionGroupSelections) ? item.optionGroupSelections : []).forEach(function(sel) {
+                    if (!drink && sel && (String(sel.groupName || '').indexOf('飲料') !== -1 || sel.pricing === 'mealUpgrade')) drink = self.normalizeDetailDrinkName(sel.name);
+                });
+                if (!drink) {   // 大杯/去冰/錫蘭奶茶/補差價$15
+                    drink = String(item.mealDrink || item.comboDrinkText || '').split(/[\/、,]+/).map(function(v) { return v.trim(); }).filter(function(v) {
+                        return v && !/^(大杯|中杯|小杯)$/.test(v) && !/(?:補差價|飲料加購|補|\+)\s*\$?\s*\d+/.test(v);
+                    }).pop() || '';
+                    if (/^(?:正常|去|少|微|多|加)?冰塊?$|^(?:微|常)?溫$|^熱$/.test(drink)) drink = '';
+                    drink = this.normalizeDetailDrinkName(drink);
+                }
+                return drink;
             },
             applyReportFallbackFromStats: function() {
                 var derived = this.normalizeReportDashboard(this.buildDashboardReportFromOrders(this.statsOrders || []));
